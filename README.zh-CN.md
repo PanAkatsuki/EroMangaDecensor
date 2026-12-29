@@ -8,6 +8,14 @@ EroMangaDecensor 用于减轻漫画页面上半透明色块的遮挡。你可以
 
 > **v1.0 重点优化黑白网点漫画。** 如果画面明暗由规则排列的小点组成，建议选择「黑白」和「网点」。程序会逐框测量网点间距，在纹理可靠的位置参考相同相位的像素恢复网点。**平涂模式已可用，下一阶段将重点优化平涂漫画。**
 
+## 修复前后对比
+
+**18+ · NSFW**　外部文件夹可能含有露骨的成人图片。
+
+[在 PikPak 查看示例](https://mypikpak.com/s/VPA1Fzqxj813RanWuEyBcToXo2) · 提取码 `xjs5`
+
+打开 `EroMangaDecensor_Sample` 文件夹，对比修复前后的网点排列与色块边缘。
+
 ## 先试一页
 
 1. 在 GitHub 的 **Releases → v1.0** 下载 `EroMangaDecensor-v1.0-Windows-x64.zip`。解压后运行 `EroMangaDecensor-v1.0.exe`。程序已内置 Python 和五份模型权重。

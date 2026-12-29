@@ -8,6 +8,14 @@ EroMangaDecensor is a desktop editor for reducing translucent bars on manga page
 
 > **v1.0 focuses on black-and-white screentone manga.** Select **B&W** and **Halftone** for regularly spaced dots. The editor measures the dot pattern around each selection and uses matching points to recover texture where the signal is reliable. **Flat** is available for smooth shading. Improving flat-shaded manga is the next development priority.
 
+## Before-and-after samples
+
+**18+ · NSFW** — The external folder may contain explicit images.
+
+[View samples on PikPak](https://mypikpak.com/s/VPA1Fzqxj813RanWuEyBcToXo2) · Access code `xjs5`
+
+Open `EroMangaDecensor_Sample` to compare the screentone patterns and edges before and after restoration.
+
 ## Try one page
 
 1. From **Releases → v1.0**, download `EroMangaDecensor-v1.0-Windows-x64.zip`. Extract the folder and run `EroMangaDecensor-v1.0.exe`. Python and all five model files are included.
