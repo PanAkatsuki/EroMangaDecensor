@@ -177,7 +177,7 @@ def gui(base,src,items):
         ed.sel=None
         ed.select_ui()
         assert ed.method_label['text']==tr('混合色块')
-        print('v1.0 F1, 880x580, two independent menus, undo, redo, book defaults, comparison and draft reload OK',flush=True)
+        print(f'{product.VERSION} F1, 880x580, two independent menus, undo, redo, book defaults, comparison and draft reload OK',flush=True)
     finally:ed.close()
 
 

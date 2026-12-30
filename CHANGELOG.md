@@ -2,6 +2,16 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [User guide](README.md)
 
+## v1.1 — Color inspection and edge detail
+
+- Duplicate a selection with **Ctrl+D**. The copy keeps both outlines and manual settings. Automatic opacity is measured again at the new position.
+- Inspect color recovery in four stages. Compare the before and after views, highlight changed pixels or click a pixel to see its RGB history.
+- Calibrate color locally on full-color pages, including those with screentones. The edge pass reduces halos and restores contrast in strokes crossing the boundary.
+- Recover continuous line screens on uniform B&W halftone boxes. Improve edge balance and faint residue on light backgrounds.
+- Resume older batches with their existing annotations. Completed pages stay unchanged until you export them again.
+
+Review fine lines and color transitions at full size. A faint seam or softened edge can remain, especially where the source has lost color or shadow detail.
+
 ## v1.0 — First public release
 
 This release focuses on **black-and-white screentone manga with translucent bars**. It carries forward the restoration pipeline from MangaDecensor v1.0.37 Preview under the EroMangaDecensor name.

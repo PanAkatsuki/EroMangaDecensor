@@ -210,11 +210,10 @@ def _grid_tile(gray,r,ref,q,patch,alpha,step,report,grid,raw,box,sl,keep,
             fixed=screen_edges(reference,fixed,cov,alpha,grid,contour,report,write)
         if active and .12<alpha<.86 and len(report.get('phase_grids',()))<=1:
             fixed=paper_edges(before_paper,fixed,cov,grid,contour,report,write)
-            if grid is None and needs_tone_rim(report):
-                fixed=tone_edges(reference,fixed,cov,contour,report,write)
-            elif grid is not None:
-                fixed=balance_edges(reference,fixed,cov,contour,grid,report,write)
             if grid is not None or needs_tone_rim(report):
+                if grid is None:
+                    fixed=tone_edges(reference,fixed,cov,contour,report,write)
+                fixed=balance_edges(reference,fixed,cov,contour,grid,report,write)
                 fixed=dark_edges(raw,reference,fixed,cov,contour,grid,report,write)
     return fixed[keep],cov[keep]
 

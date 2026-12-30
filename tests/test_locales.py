@@ -32,7 +32,7 @@ def exercise(folder, code):
     root.geometry('880x580')
     root.update()
     assert [ed.language_menu.entrycget(i,'label') for i in range(3)]==list(ui.LANGUAGES.values())
-    for button in [ed.language_button, ed.help_button, *(ed.buttons[key] for key in ('book','open','export','batch','import'))]:
+    for button in [ed.language_button, ed.help_button, *(ed.buttons[key] for key in ('book','open','export','batch','import','duplicate','prev_page','next_page'))]:
         assert button.winfo_ismapped() and button.winfo_width()+1>=button.winfo_reqwidth(),button['text']
     next_code={'en':'zh','zh':'ja','ja':'en'}[code]
     ed.busy=True

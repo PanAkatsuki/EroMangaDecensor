@@ -689,7 +689,8 @@ def restore(image,regions,split=True,blend_enabled=True,lines=True,classic=False
     kinds=tuple('color' if getattr(r,'color_page',False) else bookmode.requested(r,block_type) for r in regions)
     if 'color' in kinds:
         import color_restore
-        if all(k=='color' for k in kinds):return color_restore.restore(image,regions)
+        if audit.current.get() is None and all(k=='color' for k in kinds):
+            return color_restore.restore(image,regions)
     regions=tuple(classic55.bounds_for_solver(r) if kind=='uniform' else r for r,kind in zip(regions,kinds))
     src=np.asarray(image.convert('RGB'))
     gray=np.asarray(image.convert('L'))
@@ -705,7 +706,11 @@ def restore(image,regions,split=True,blend_enabled=True,lines=True,classic=False
     # 每个框选择自己的类型。同页先验只在同类框间共享，合成仍保留原顺序和重叠权重。
     for r,kind,plan in zip(regions,kinds,plans):
         if kind=='color':
+            if trace is not None and trace.index==len(out):
+                trace.configure(kind)
+                trace.begin(len(out),r,src,gray,weights,{},0)
             out.append(color_restore.write_region(src,palette,r,result,weights))
+            if trace is not None:trace.end(result,weights)
             continue
         n,step=plan.samples,plan.step
         requested,fallback,grid,diagnostics=plan.settings
@@ -754,6 +759,7 @@ def restore(image,regions,split=True,blend_enabled=True,lines=True,classic=False
         if trace is not None:trace.end(result,weights)
         period = report.get('strip_period_px',round(step,4) if grid else int(max(0,step)))
         period = report.get('phase_match_period_px',period)
+        period = report.get('line_period_px',period)
         out.append({**report,'opacity_used':round(float(used),6),'period_px':period,
                     'algorithm':'simple' if step<0 else ('halftone' if period else 'split' if report.get('split_strength') and used>0 else 'tone')})
     # 先完成全部重叠选区的灰度合成，再按最终归属校准。框外参照始终读取原图。

@@ -2,11 +2,11 @@
 
 English · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
-**v1.0 · Windows x64 · Offline · [GPL-3.0-only](LICENSE)**
+**v1.1 · Windows x64 · Offline · [GPL-3.0-only](LICENSE)**
 
 EroMangaDecensor is a desktop editor for reducing translucent bars on manga pages. Detect regions across a book, check the outlines against a live preview, then export the pages as PNG or lossless WebP.
 
-> **v1.0 focuses on black-and-white screentone manga.** Select **B&W** and **Halftone** for regularly spaced dots. The editor measures the dot pattern around each selection and uses matching points to recover texture where the signal is reliable. **Flat** is available for smooth shading. Improving flat-shaded manga is the next development priority.
+> **v1.1 focuses on black-and-white screentone manga.** Select **B&W** and **Halftone** for regularly spaced dots. The editor measures the dot pattern around each selection and uses matching points to recover texture where the signal is reliable. **Flat** is available for smooth shading. Improving flat-shaded manga is the next development priority.
 
 ## Before-and-after samples
 
@@ -18,10 +18,12 @@ Open `EroMangaDecensor_Sample` to compare the screentone patterns and edges befo
 
 ## Try one page
 
-1. From **Releases → v1.0**, download `EroMangaDecensor-v1.0-Windows-x64.zip`. Extract the folder and run `EroMangaDecensor-v1.0.exe`. Python and all five model files are included.
+1. From [**Releases → v1.1**](https://github.com/PanAkatsuki/EroMangaDecensor/releases/tag/v1.1), download `EroMangaDecensor-v1.1-Windows-x64.zip`. Extract the folder and run `EroMangaDecensor-v1.1.exe`. Python and all five model files are included.
 2. Press **Ctrl+O** to open an image. Choose the settings below. On a new installation the interface starts in English. The language menu offers English, Simplified Chinese and Japanese.
 3. Press **A** to detect regions. Double-click a missed bar or press **N** to draw one. Fit the inner outline to the bar and use the outer outline to limit the repair area.
 4. Hold **Space** to see the original. Check thin strokes, highlights and the edges of the bar at full size. Press **Ctrl+Shift+S** to export. **F1** shows shortcuts and license notices.
+
+Select a box and press **Ctrl+D** or click **Duplicate**. Drag the selected copy into place. It keeps both outlines and manual settings. Automatic opacity is measured again at the new position. **Ctrl+Z** undoes the last edit.
 
 | What you see | Start with |
 | --- | --- |
@@ -48,9 +50,11 @@ Keep the original pages and the entire output folder to resume or revise a batch
 
 ## Inspect a repair
 
-Select a B&W halftone box and open **Pixel inspector**. Expand one of the seven stages, drag the comparison divider or click a pixel to see its history. A step may run without changing any pixels. If no reliable dot grid is found, local edge checks can still run.
+Select a color or B&W halftone box and open **Pixel inspector**. Color boxes show four stages covering measurement, recovery, local color correction and edges. B&W halftones show seven stages. Expand a stage to see its conditions, drag the divider to compare results or click a pixel to see its RGB history. Measurements alone do not change pixels. If no reliable dot grid is found, local edge checks can still run.
 
-- [Uniform halftones](docs/Halftone.md) explains the 43 steps, including phase filtering, paper checks and local dark rim detection.
+In **Color edges**, compare **Halo correction** with **Crossing detail**. The second step restores lost contrast in lines that cross the mask. Check thin strokes and high-contrast transitions at 100% zoom.
+
+- [Uniform halftones](docs/Halftone.md) explains the 45 steps, including phase filtering, paper checks and local dark rim detection.
 - [Bordered halftones](docs/Bordered.md) describes the 33 steps for a bar with a darker rim.
 
 ## Limits and local data

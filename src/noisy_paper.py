@@ -54,7 +54,11 @@ def _anchors(labels, depth, paper, tone, grain, edge):
     floor = np.clip(8.-.25*gap,3.8,6.)
     ok &= (gap>5.) & (gap<32.) & (grain[d]>floor) & (grain[c]>.8*floor)
     anchors = {}
-    for key in np.flatnonzero(np.bincount(keys[ok])>=8):
+    counts = np.bincount(keys[ok])
+    if audit.active() is not None and counts.max(initial=0)<8:
+        audit.facts(noisy_pairs=int(counts.max(initial=0)))
+        audit.reason('noisy','noisy_short')
+    for key in np.flatnonzero(counts>=8):
         use = ok & (keys==key)
         shift = float(np.median(gap[use]))
         if np.median(abs(gap[use]-shift))>max(3.,shift*.35):

@@ -19,6 +19,9 @@ from test_narrow_tone import strip
 
 
 def cases():
+    from test_line_screen import sample as line_sample
+    image,box,*_=line_sample()
+    yield image,(box,)
     from test_balance_rim import pipeline as paired_edges
     im,box=paired_edges()
     yield im,(box,)

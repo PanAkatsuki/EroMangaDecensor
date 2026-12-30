@@ -1,6 +1,7 @@
 """Local white paper along a clear section of an otherwise busy edge."""
 import cv2
 import numpy as np
+import pixel_trace as audit
 
 from local_screen import unit
 from noisy_paper import _phase
@@ -30,9 +31,16 @@ def _measure(z,t,d,x,y,grid):
         return
     vals = z[core]
     loss = level-float(np.median(vals))
-    if not 5.0<loss<22. or np.percentile(vals,90)<level-9.:
+    if not 5.0<loss<22.:
         return
-    if level-np.median(edge)<max(5.,.67*loss):
+    dim = np.percentile(vals,90)<level-9.
+    edge_loss = level-np.median(edge)
+    if edge_loss<max(5.,.67*loss):
+        return
+    # If even the highlights are gray, require a distinct trough right at
+    # the contour. A uniformly gray fill cannot serve as its own reference.
+    # The relaxed highlight test also needs a known period to veto pale dots.
+    if dim and (grid is None or edge_loss-loss<max(4.,.20*loss)):
         return
     halves = t<np.median(t[core])
     for half in (halves,~halves,d<2.55,d>=2.55):
@@ -44,12 +52,16 @@ def _measure(z,t,d,x,y,grid):
     energy = np.mean(residual**2)
     if not 4.<energy<100.:
         return
+    if dim:
+        near,far = z[core&(d<2.55)],z[core&(d>=2.55)]
+        if energy<12. or abs(np.median(near)-np.median(far))>5.:
+            return
     if grid is not None:
         power = sum(abs(np.mean(residual*np.exp(2j*np.pi*(fx*x[core]+fy*y[core]))))**2
                     for fx,fy in grid.waves)
         if 2.*power>.39*energy:
             return
-    return level,loss,stop
+    return level,loss,stop,dim
 
 
 def _spans(src,side,shift,grid):
@@ -75,10 +87,31 @@ def _spans(src,side,shift,grid):
                 yield centers[k],radius,fit
 
 
+def _paired_spans(candidates):
+    """Require matching losses on distinct sides, away from a shared corner."""
+    accepted = set()
+    for side,windows in candidates.items():
+        for cx,cy,seed in windows:
+            level,loss = seed[-2:]
+            for other,peers in candidates.items():
+                if side==other:
+                    continue
+                if any((cx-x)**2+(cy-y)**2>=12.**2 and abs(level-p[-2])<=3.
+                       and abs(loss-p[-1])<=.20*min(loss,p[-1]) for x,y,p in peers):
+                    accepted.add(side)
+                    yield seed
+                    break
+    trace = audit.active()
+    if trace is not None:
+        audit.facts(span_candidates=trace.facts.get('span_candidates',0)+len(candidates),
+                    span_paired=trace.facts.get('span_paired',0)+len(accepted))
+
+
 def refine(pixels,active,grid,contour,report,write=None):
     src = np.ascontiguousarray(pixels,dtype='f')
     offsets = report.get('edge_fit_px') if contour.depth is None else None
     seeds = []
+    candidates = {}
     phase = None
     for side in contour.sides:
         shift = offsets[side.index][0] if offsets is not None else 0.
@@ -88,7 +121,7 @@ def refine(pixels,active,grid,contour,report,write=None):
         if phase is None:
             phase = _phase(src,[grid] if grid is not None else [])
         verified = []
-        for center,radius,(level,loss,stop) in spans:
+        for center,radius,(level,loss,stop,dim) in spans:
             lo,hi = np.searchsorted(side.t,[center-radius,center+radius])
             y,x = side.y[lo:hi],side.x[lo:hi]
             d = side.d[lo:hi]-shift
@@ -99,13 +132,25 @@ def refine(pixels,active,grid,contour,report,write=None):
                 if wave[d< -1.7].mean()>.14 or wave[(d>-.6)&(d<1.)].mean()>.14:
                     continue
             take = (side.d[lo:hi]>-1.45)&(d> -1.45)&(d<stop)
-            verified.append((center,radius,(y[take],x[take],d[take],level,loss)))
-        positions = {center for center,_,_ in verified}
-        for center,radius,seed in verified:
+            verified.append((center,radius,dim,(y[take],x[take],d[take],level,loss)))
+        # A dim stretch must never supply the missing vote for a normal one.
+        positions = {False:set(),True:set()}
+        for center,_,dim,_ in verified:
+            positions[dim].add(center)
+        for center,radius,dim,seed in verified:
             # Require a second corroborating stretch at least two bins away.
-            if any(center+i in positions or center-i in positions for i in range(2,int(radius)+2)):
+            peers = positions[dim]
+            if not any(center+i in peers or center-i in peers for i in range(2,int(radius)+2)):
+                continue
+            if dim:
+                y,x = seed[:2]
+                candidates.setdefault(side.index,[]).append((x.mean(),y.mean(),seed))
+            else:
                 seeds.append(seed)
+    if candidates:
+        seeds.extend(_paired_spans(candidates))
     if not seeds:
+        audit.reason('span','span_unpaired' if candidates else 'span_missing')
         return pixels
     # Grow only through connected highlights. Neither a line nor one
     # isolated bright screen dot should transmit the estimated correction.
@@ -138,6 +183,7 @@ def refine(pixels,active,grid,contour,report,write=None):
     result = pixels+delta
     count = int(np.count_nonzero(np.rint(result)!=np.rint(pixels)))
     if not count:
+        audit.reason('span','span_protected')
         return pixels
     report['side_paper_pixels'] = report.get('side_paper_pixels',0)+count
     return result

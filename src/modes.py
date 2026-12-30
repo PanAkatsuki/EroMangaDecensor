@@ -7,7 +7,11 @@ COMPARE={'unclean':tr('净化前 · 0%'),'adaptive':tr('自适应 · 无降噪�
 def preview_label(kind,method='local',report=None):
     # 5.5 的网点滤波在 engine55 内执行，不走分区模型。
     if report and report.get('algorithm')=='simple':return tr('分块反算')
+    if report and report.get('line_pixels'):
+        return tr('网点 · 单向线纹')
     if report and report.get('balance_pixels'):
+        if report.get('surface_used')=='flat':
+            return tr('平涂回退 · 双向边缘')
         return tr('网点 · 双向边缘')
     if report and report.get('tone_rim_pixels') and report.get('surface_used')=='flat':
         return tr('平涂回退 · 亮度边缘')

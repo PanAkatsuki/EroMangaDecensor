@@ -90,11 +90,10 @@ def final_edges(frame,block,reference,active,fits):
     write=np.zeros_like(active,dtype=bool)
     write[frame.keep]=frame.writable(block.coverage)
     if grid is None:
-        if needs_tone_rim(report):
-            pixels=tone_edges(reference,pixels,active,contour,report,write)
-            return dark_edges(frame.raw,reference,pixels,active,contour,None,report,write)
-        return pixels
-    if late:
+        if not needs_tone_rim(report):
+            return pixels
+        pixels=tone_edges(reference,pixels,active,contour,report,write)
+    elif late:
         import phase_rim
         from rim_geometry import Contour
         # The sampling radius depends on the newly confirmed period.
@@ -107,7 +106,11 @@ def final_edges(frame,block,reference,active,fits):
         if detail.get('phase_edge_pixels'):
             report.update(detail)
     pixels=balance_edges(reference,pixels,active,contour,grid,report,write)
-    return dark_edges(frame.raw,reference,pixels,active,contour,grid,report,write)
+    pixels=dark_edges(frame.raw,reference,pixels,active,contour,grid,report,write)
+    if grid is None and report.get('period_fallback') and not report.get('screen_local_pixels'):
+        import line_screen
+        pixels=line_screen.refine(reference,pixels,active,frame.bar,contour.valid,write,report)
+    return pixels
 
 
 def dark_edges(raw,reference,pixels,coverage,contour,grid,report,write):
@@ -118,7 +121,10 @@ def dark_edges(raw,reference,pixels,coverage,contour,grid,report,write):
 
 def balance_edges(reference,pixels,active,contour,grid,report,write):
     import balance_rim
-    audit.facts(edge_period=float(grid.period))
+    if grid is None:
+        audit.facts(balance_tone=True)
+    else:
+        audit.facts(edge_period=float(grid.period))
     return audit.apply('balance_rim',balance_rim.refine,reference,pixels,active,
                        contour,grid,report,write)
 

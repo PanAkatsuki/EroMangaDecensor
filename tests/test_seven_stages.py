@@ -16,7 +16,7 @@ from test_pale_rim import make_page
 
 
 def stages():
-    assert len(GROUPS)==7 and len(OWNER)==sum(map(len,GROUPS.values()))==43
+    assert len(GROUPS)==7 and len(OWNER)==sum(map(len,GROUPS.values()))==45
     assert all(h.STEPS[k][0]==g for k,g in OWNER.items())
     covered=set()
     for image,boxes in cases():

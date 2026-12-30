@@ -1,6 +1,7 @@
 """沿选框边界估计连续白纸的亮度台阶，只在有框外依据的亮区补偿。"""
 import cv2
 import numpy as np
+import pixel_trace as audit
 
 from adaptive_screen import _kernels
 from local_screen import _depth, unit
@@ -39,6 +40,8 @@ def _reference(labels, depth, valid, low, tone, paper, edge):
     near = 5 if edge else 3
     y,x = np.nonzero((labels>0) & (abs(depth-near)<.5))
     if len(x)<10:
+        audit.facts(white_near=len(x))
+        audit.reason('white','white_short')
         return {}
     at = _along_normal(depth,y,x)
     a,b,c,d = at(-9),at(-4),(y,x),at(near+5)
@@ -104,8 +107,7 @@ def refine(base, active, bar, keep, alpha, fits, limit, report):
     """在同相位处理和网纹校准之后补偿白底。没有证据时逐像素沿用原结果。"""
     report.update(white_pixels=0,white_regions=0,white_samples=0,white_mean_lift=0.)
     if not .06<alpha<.91 or min(bar[-2:])<12.:
-        import pixel_trace
-        pixel_trace.reason('white','geometry')
+        audit.reason('white','geometry')
         return base
     edge = report['block_type_used']=='edge'
     if edge and report.get('profile_confidence',0.)<.28:

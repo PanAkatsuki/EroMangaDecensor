@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import numpy as np
 import cv2
+import pixel_trace as audit
 
 
 def luma(rgb):
@@ -101,8 +102,72 @@ def calibrate(raw, contour, alpha):
     return Response(float(slope), float(bias), *gains, int(usable.sum()))
 
 
+def _anchors(raw,core,contour,depth):
+    samples=[]
+    for side in contour.sides:
+        if side.length<12:
+            continue
+        pos=side.y,side.x
+        v=raw[pos]
+        u=core[pos]
+        z=depth[pos]
+        for start in np.arange(2.,side.length-5.,4.):
+            ok=(side.t>=start)&(side.t<start+4.)&(side.end>1.7)
+            outside=ok&(z< -2.6)&(z> -5.7)
+            inside=ok&(z>2.8)&(z<5.7)
+            if min(outside.sum(),inside.sum())<6:
+                continue
+            bg,fg=v[outside],v[inside]
+            color=np.median(bg,axis=0)
+            tone=np.median(fg,axis=0)
+            if np.median(abs(bg-color))>9. or np.median(abs(fg-tone))>5.:
+                continue
+            error=color-np.median(u[inside],axis=0)
+            if abs(error).max()>66. or luma(color)<26. or luma(tone)<4.5:
+                continue
+            samples.append((*tone,side.x[inside].mean(),side.y[inside].mean(),*error))
+    # Bound both the pairwise consistency matrix and tiled pixel queries.
+    if len(samples)>192:
+        samples=[samples[k] for k in np.linspace(0,len(samples)-1,192,dtype=int)]
+    return np.array(samples,dtype='f')
+
+
+def _local(raw,core,contour,z,report):
+    a=_anchors(raw,core,contour,z)
+    audit.facts(rgb_anchors=len(a))
+    if len(a)<7:
+        return core
+    # Local residual by observed colour and spatial proximity. Reject
+    # isolated colour jumps in either direction along a boundary.
+    e=a[:,5:]
+    factors=np.array([17.,13.,13.,26.,26.],dtype='f')
+    coords=a[:,:5]/factors
+    norms=np.sum(coords*coords,axis=1)
+    def distance(u):
+        return np.maximum(0.,np.sum(u*u,axis=1)[:,None]+norms-2.*(u@coords.T))
+    w=np.exp(-.5*distance(coords))
+    diff=np.mean((e[:,None]-e[None,:])**2,axis=2)
+    agree=(w/(1.+diff/225.)).sum(axis=1)-1.
+    trust=np.clip(agree/1.9,0.,1.)**2
+    trust/=1.+np.mean(e*e,axis=1)/1600.
+    if (trust>.12).sum()<5:
+        return core
+    report['color_local_samples']=int((trust>.12).sum())
+    lo=cv2.bilateralFilter(raw,5,9.,1.2)
+    out=core.copy()
+    y,x=np.nonzero(z>1.5)
+    u=np.column_stack([lo[y,x],x,y]).astype('f')/factors
+    for start in range(0,len(x),1024):
+        sl=slice(start,start+1024)
+        weight=np.exp(-.5*distance(u[sl]))*trust
+        offset=(weight@e)/(weight.sum(axis=1,keepdims=True)+.5)
+        offset*=np.clip((luma(lo[y[sl],x[sl]])-4.)/7.,0.,1.)[:,None]
+        out[y[sl],x[sl]]+=np.clip(offset,-34.,34.)
+    return np.clip(out,0.,255.)
+
+
 def _ring_profile(y, contour, fits):
-    """拟合相对边界的亮度变化。只有内侧下冲与外侧过冲同时出现才启用。"""
+    """分别识别双侧振铃、轻微亮暗带。正常柔边仍按实际覆盖率反算。"""
     samples = []
     for s, (shift, _) in zip(contour.sides, fits):
         if s.length < 10:
@@ -130,14 +195,22 @@ def _ring_profile(y, contour, fits):
         return None
     curve = np.interp(stops, stops[reliable], values[reliable])
     curve = np.convolve(np.pad(curve, 1, mode='edge'), [.2, .6, .2], mode='valid')
-    # 水平和垂直边只有少数几层采样，峰值常落在两层之间。
     if reliable.sum() < 16:
-        if curve[stops > .3].max() < 1.035 or curve[stops < -.3].min() > -.035:
+        ringing = curve[stops > .3].max() >= 1.035 and curve[stops < -.3].min() <= -.035
+    else:
+        ringing = (np.median(curve[(stops >= .5) & (stops <= 1.35)]) >= 1.055 and
+                   np.median(curve[(stops >= -1.3) & (stops <= -.55)]) <= -.035)
+    if not ringing:
+        # Mild shoulders or offsets need not form a strong overshoot pair.
+        use = abs(dist)<2.
+        if use.sum()<90 or reliable.sum()<18:
             return None
-    elif (np.median(curve[(stops >= .5) & (stops <= 1.35)]) < 1.055 or
-          np.median(curve[(stops >= -1.3) & (stops <= -.55)]) > -.035):
-        return None
-    return stops, np.clip(curve, -.25, 1.24)
+        error = abs(signal[use]-np.interp(dist[use],stops,curve))
+        if np.median(error)<.025 and curve.min()>-.02 and curve.max()<1.02:
+            return None
+        if curve[stops<=-1.5].max()>.22 or curve[stops>=1.5].min()<.78:
+            return None
+    return (stops, np.clip(curve, -.25, 1.24)), ringing
 
 
 def _decode_edge(rgb, q, response, scale):
@@ -152,12 +225,80 @@ def _decode_edge(rgb, q, response, scale):
     return guide, light, transmission
 
 
-def _bridge(raw, base, depth, contour, fits, profile, response, scale):
+def _crossing_detail(result, z, yy, xx, guide, transmission):
+    """Transfer only the missing tangential contrast within the corrected seam."""
+    if not yy.size:
+        return
+    height, width = z.shape
+    joined = result[yy, xx]
+    d = z[yy, xx]
+    # The gradient of signed distance points into the mask. Its length
+    # departs from one at vertices and where opposite sides meet.
+    nx = cv2.Sobel(z, cv2.CV_32F, 1, 0, scale=.125)[yy, xx]
+    ny = cv2.Sobel(z, cv2.CV_32F, 0, 1, scale=.125)[yy, xx]
+    regular = np.clip(1.3-3.*abs(nx*nx+ny*ny-1.), 0., 1.)
+
+    # Filter both signals along the same contour. Weight the actual depth
+    # after rounding, so a parallel dark or light band largely cancels out.
+    index = np.full(z.shape, -1, np.int32)
+    index[yy, xx] = np.arange(yy.size)
+    signals = np.column_stack([guide, joined])
+    total = np.ones(yy.size, dtype='f')
+    sums = signals.copy()
+    for k in range(-5, 6):
+        if not k:
+            continue
+        x = xx + np.rint(k*ny).astype(int)
+        y = yy - np.rint(k*nx).astype(int)
+        valid = (x>=0)&(x<width)&(y>=0)&(y<height)
+        j = index[y.clip(0,height-1), x.clip(0,width-1)]
+        valid &= j>=0
+        j = j[valid]
+        weight = np.exp(-.5*((k/3.2)**2+((d[j]-d[valid])/.38)**2))
+        sums[valid] += signals[j]*weight[:, None]
+        total[valid] += weight
+    source, current = np.split(signals-sums/total[:, None], 2, axis=1)
+
+    # Both reference strips must be accessible. Do not sample across a
+    # corner, a clipped page edge or an adjacent side of a thin polygon.
+    def support(depth):
+        x = xx + nx*(depth-d)
+        y = yy + ny*(depth-d)
+        samples = []
+        valid = np.ones(yy.size, bool)
+        for t in (-3., -1.5, 0., 1.5, 3.):
+            i = np.rint(x+t*ny).astype(int)
+            j = np.rint(y-t*nx).astype(int)
+            valid &= (i>=0)&(i<width)&(j>=0)&(j<height)
+            i = i.clip(0, width-1)
+            j = j.clip(0, height-1)
+            valid &= abs(z[j,i]-depth)<1.1
+            samples.append(result[j,i])
+        return np.mean(np.std(samples, axis=0), axis=1), valid
+
+    outer, ok_out = support(-3.7)
+    inner, ok_in = support(3.9)
+    contrast = .5*(outer+inner)
+    evidence = regular * (ok_out & ok_in) * np.clip((contrast-3.)/6., 0., 1.)
+    a, b = luma(source), luma(current)
+    strength = np.maximum(abs(a), .75*np.mean(abs(source), axis=1))
+    agreement = np.clip((.6*a*b+.4*np.mean(source*current, axis=1)-1.)/35., 0., 1.)
+    gain = np.clip((strength-1.5)/8., 0., 1.)*(.12+.88*agreement)*evidence
+    gain *= np.clip((transmission-.105)/.19, 0., 1.)
+    gain *= np.clip((2.55-abs(d-.175))/.85, 0., 1.)
+    # Keep existing sharp strokes, cap chroma and taper toward both margins.
+    diff = source-current
+    light = luma(diff)[:, None]
+    diff = light+np.clip(diff-light, -16., 16.)*.72
+    gain *= np.where((a-b)*a>0., 1., .08)
+    change = np.clip(diff, -52., 52.)*(1.08*gain[:, None])
+    limit = (contrast+15.)[:, None]
+    result[yy,xx] = np.clip(joined+np.clip(change, -limit, limit), 0., 255.)
+
+
+def _bridge(raw, base, z, profile, response, scale, ringing, screen):
     # 在可靠的框内、框外之间估计很窄的低透光带。对线条仍有反差的地方，
     # 用测得的边缘响应反算细节。暗部已经截断的地方优先保持两侧颜色连续。
-    z = depth.copy()
-    for s, (shift, _) in zip(contour.sides, fits):
-        z[s.y, s.x] -= shift
     outside = -2.3
     inside = 2.65
     band = (z > outside) & (z < inside)
@@ -182,10 +323,14 @@ def _bridge(raw, base, depth, contour, fits, profile, response, scale):
     steep = np.interp(d, profile[0], np.abs(np.gradient(profile[1], profile[0])))
     confidence = np.clip(1.-.90*steep, 0., 1.)*np.clip((transmission-.16)/.65, 0., 1.)
     confidence *= np.clip((255.-rgb.max(axis=1))/26., .05, 1.)
+    if not ringing:
+        confidence *= .32
     confidence = np.maximum(confidence, np.clip((abs(fraction-.5)-.39)*8., 0., 1.))
     # 从两侧可靠底色判断暗笔画。沿真正笔画保留高反差信号，暗边区仍以两侧估计为主。
     stroke = np.clip((luma(target)-light-15.)/35., 0., 1.) * np.clip((transmission-.15)/.36, 0., 1.)
     stroke *= np.clip(1.35-.43*steep, .45, 1.)
+    if not ringing:
+        stroke *= np.clip((luma(target)-light-18.)/32.,0.,1.)
     confidence = np.maximum(confidence, .92*stroke)
     anchor = target + np.clip(delta, -110., 65.)*confidence[:, None]
     result[yy, xx] = anchor
@@ -193,28 +338,48 @@ def _bridge(raw, base, depth, contour, fits, profile, response, scale):
     for _ in range(6):
         value = (result[up, xx]+result[down, xx]+result[yy, left]+result[yy, right])*.25
         result[yy, xx] = value + confidence[:, None]*(anchor-value)
+    audit.color_step('rgb_join',result)
+    if screen:
+        v = result[yy,xx]
+        detail = luma(guide)-luma(v)
+        detail *= .88*np.clip((transmission-.08)/.25,0.,1.)
+        result[yy,xx] = np.clip(v+detail[:,None],0.,255.)
+        audit.color_step('rgb_screen',result)
+    _crossing_detail(result, z, yy, xx, guide, transmission)
+    audit.color_step('rgb_detail',result)
     return result, np.clip((z-outside)/1.8, 0., 1.)
 
 
 def restore(raw, depth, contour, mask, report, alpha, manual):
+    audit.record('rgb_calibrate')
     response = calibrate(raw, contour, alpha)
     if response is None:
         return None
     scale = 1. if manual is None else (1.-alpha)/max(.05, 1.-manual)
-    core = response.decode(raw)*scale
+    fits = report['color_fits']
+    z = depth.copy()
+    for s, (shift, _) in zip(contour.sides, fits):
+        z[s.y, s.x] -= shift
+    decoded = response.decode(raw)
+    if audit.active():
+        audit.color_step('rgb_response',raw+mask[...,None]*(decoded*scale-raw))
+    core = _local(raw,decoded,contour,z,report)*scale
     result = raw + mask[..., None]*(core-raw)
+    if 'color_local_samples' in report:
+        audit.color_step('rgb_local',result)
     write = mask
     report.update(color_response_samples=response.count,
                   color_response_gains=[round(v, 4) for v in (response.gain, response.red, response.blue)],
                   color_response_bias=round(response.bias, 3))
-    fits = report['color_fits']
-    profile = _ring_profile(luma(raw), contour, fits)
-    if profile is not None:
-        result, write = _bridge(raw, result, depth, contour, fits, profile, response, scale)
-        report['color_ringing'] = True
+    edge_fit = _ring_profile(luma(raw), contour, fits)
+    if edge_fit is not None:
+        profile,ringing = edge_fit
+        result, write = _bridge(raw, result, z, profile, response, scale, ringing, report.get('period_px'))
+        report['color_ringing' if ringing else 'color_seam'] = True
     else:
         # 正常柔边按有效覆盖率反算，避免将部分覆盖的像素当成完整遮罩。
         edge = (mask > .001) & (mask < .995)
         if edge.any():
             result[edge] = _decode_edge(raw[edge], mask[edge], response, scale)[0]
+            audit.color_step('rgb_partial',result)
     return result, write

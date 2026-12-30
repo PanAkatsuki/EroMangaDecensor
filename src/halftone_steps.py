@@ -81,11 +81,16 @@ TEXT = {
     'balance_short': '边段过短或两侧有效样本不足',
     'compact_missing': '小框联合采样后仍缺少可靠的内外参照',
     'balance_rim': '双向边缘修正',
+    'balance_tone': '局部底色参照',
     'balance_counts': '窗口 {0}/{1} · 提亮 {2} · 压暗 {3}',
     'rim_recheck': '复核后重测边缘 · {0} px',
     'balance_unconfirmed': '未确认连续且方向相反的亮暗带',
     'balance_covered': '没有可独立修正的剩余像素',
     'dark_rim': '局部深色边缘',
+    'line_screen': '单向线纹恢复',
+    'line_rim': '单向线纹边缘',
+    'line_missing': '框内外缺少连续同相的线纹，或未见明显衰减或噪声增加',
+    'line_stats': '线距 {0} px · 内外相位差 {1}°',
     'dark_count': '局部深色边缘 {0} 像素',
     'dark_counts': '各边改动 {0} px',
     'dark_rect': '上 {0} · 右 {1} · 下 {2} · 左 {3} px',
@@ -112,6 +117,13 @@ TEXT = {
     'strip': '窄框同相位',
     'corner': '角部白底',
     'span': '局部白底',
+    'span_missing': '未找到连续且无明显网纹的白底边段',
+    'span_unpaired': '局部高光偏灰，缺少另一条边的独立佐证',
+    'span_protected': '候选区受保护或补偿不足一个灰度级',
+    'span_pairs': '偏灰白底 · 通过交叉验证的边 {0}/{1}',
+    'white_short': '框内近边白底样本不足',
+    'noisy_short': '同一白区的有效内外配对不足',
+    'paper_need': '实测 {0}，至少需要 {1}',
     'halo': '白底灰边',
     'corner_near': '近距复核 · 修正 {0} 个角 · {1} 像素',
     'corner_no_paper': '角外和角内缺少一致的白底参照',
@@ -145,7 +157,7 @@ TEXT = {
     'darker': '压暗',
     'color': '色度',
     'waiting': '正在记录各模块的像素变化…',
-    'empty': '请选择黑白网点框，支持有边缘和无边缘。',
+    'empty': '请选择彩色框或黑白网点框。',
     'guide': '单击锁定像素，拖动平移，滚轮缩放。',
     'pin': '已锁定 · 再点解锁',
     'other': '此像素不属于当前框。',
@@ -278,6 +290,8 @@ STEPS = {
     'polygon': ('base', '自定义内框', '沿实际轮廓分块反算，外框限制写回。'),
     'balance_rim': ('rim', '已确认单一网格，边缘内外有足够的同相位样本', '小框各边共用相位和相近底色的参照，逐边判断。轮廓和内侧呈相反偏差时分别压暗或提亮，跳过已修正位置。'),
     'dark_rim': ('rim', TEXT['dark_gate'], TEXT['dark_method']),
+    'line_screen': ('texture', '矩形未确认双向网格，短边至少 10 px，框内外线纹同相且有衰减或噪声增加。', '从框外估计线距和方向，分两半验证连续性，保留局部底色和墨线。'),
+    'line_rim': ('rim', '单向线纹通过验证，边缘两侧有可用样本。', '沿同一相位减弱边缘亮暗带，跳过已有修正。'),
     'tone_rim': ('rim', '网点复核后仍回退平涂，不透明度在 12% 和 86% 之间', '沿轮廓比较内外底色。仅提亮有连续暗带证据的窄边缘，避开线稿和已修正像素。'),
     'segment': ('rim', '有可处理的矩形或多边形边界', '逐段比较边界两侧，校正局部明暗差。'),
     'phase_rim': ('rim', '已确认主网格或后续复核通过', '按相同相位比较边界样本，共用分段修正前的参照。'),
@@ -290,7 +304,7 @@ STEPS = {
     'paper_rim': ('rim', '主网格有效，无多网格冲突', '检查网点过渡到纸白处的边线。'),
     'strip': ('texture', '窄框回退平涂且有弱候选，或短边 3.5 至不足 6.5 px 的小矩形有可靠主网格但深部样本不足', '验证两个方向的网点相位。极小窄框还要比较框外两侧和框内两半，沿长边滤除噪声。仅在自动测光、两侧底色一致且内部持续偏暗时补亮，跳过已有改动。'),
     'corner': ('paper', '矩形短边 8 至不足 15 px 或有单一主网格', '常规取样未通过时，普通单网格矩形可在灰边修正后复核近处白底。只修正两边共同支持的灰痕或已确认灰边的延伸，避开已有改动。'),
-    'span': ('paper', '单一或无网格，12% < 不透明度 < 86%', '沿边寻找连续白底，绕开已提亮区域。'),
+    'span': ('paper', '单一或无网格，12% < 不透明度 < 86%', '沿边寻找连续白底，绕开已提亮区域。高光偏灰时，需先按网点周期排除浅网纹，再由不同边互相验证纸白、亮度损失和边缘暗带。'),
     'halo': ('paper', '局部白底检查后', '检查连续灰边。轻微灰边需两侧接近纸白，边界连续变暗。按两侧亮度局部补偿，避开笔画、网点和已有修正。'),
     'paired': ('rim', '单主网格且窄条候选通过', '使用滤波前的参照联合处理窄框边缘和网点。'),
     'band': ('rim', '单主网格矩形，未采用窄条分支', '在局部窗口内检查残留的暗带。'),
@@ -307,6 +321,9 @@ STAGES = dict(zip(GROUPS,('meter','grid','base','tex','edge','paper','end')))
 
 
 def word(key,*args):
+    if key.startswith('rgb_'):
+        from color_steps import label
+        return label(key,*args)
     if key not in TEXT:
         from edge_steps import label
         return label(key,*args)
@@ -331,9 +348,16 @@ def _skipped(t, name):
     f=t.facts
     if f['tiled'] and name in GROUPS['metering']+GROUPS['analysis_grid']+GROUPS['texture']+('inverse','ink','calibrate','edge_inverse'):
         return 'oversize'
+    if name in ('line_screen','line_rim'):
+        if f['custom']:return 'custom'
+        if f['has_grid'] or f.get('edge_period'):return 'has_grid'
+        if name=='line_rim':return 'parent'
+        return 'geometry'
     if name=='balance_rim':
         if f.get('paper_fits',0)>1 or len(t.report.get('phase_grids',()))>1:return 'multi'
-        if not f.get('has_grid') and not f.get('edge_period'):return 'no_grid'
+        if not f.get('has_grid') and not f.get('edge_period'):
+            if t.report.get('micro_phase_pixels'):return 'not_selected'
+            if t.report.get('surface_used')!='flat':return 'not_flat'
         return 'geometry'
     if name=='dark_rim':
         if f.get('paper_fits',0)>1 or len(t.report.get('phase_grids',()))>1:return 'multi'
@@ -408,6 +432,8 @@ def _corner_stats(items,f):
 
 
 def _balance_stats(items,f,r):
+    if f.get('balance_tone'):
+        items.append(word('balance_tone'))
     if f.get('rim_recheck'):
         items.append(word('rim_recheck',f"{f['edge_period']:.3f}"))
     if f.get('compact_requested'):
@@ -423,6 +449,8 @@ def stage_details(t,name):
     ran=t.ran[name]
     f,r=t.facts,t.report
     items=[word('stage_count',len(ran),len(GROUPS[name]))]
+    if name in ('texture','rim') and r.get('line_pixels'):
+        items.append(word('line_stats',f"{r['line_period_px']:.3f}",r['line_phase_deg']))
     if name=='metering':
         items.extend([word('sample_count',f['samples']),word('refs',f['near']),
                       tr('不透明度 {0}',f"{r['opacity_used']:.2%}")])
@@ -445,6 +473,8 @@ def stage_details(t,name):
         for check in f['trials_local']:
             items.append(word('thin_retry',f"{check['period']:.3f}",sum(p['passed'] for p in check['parts'])))
     if name=='paper':_corner_stats(items,f)
+    if name=='paper' and f.get('span_candidates'):
+        items.append(word('span_pairs',f['span_paired'],f['span_candidates']))
     if name=='paper' and f.get('mild_halo_pixels'):
         items.append(word('mild_count',f['mild_halo_pixels']))
     if name=='paper' and 'end_samples' in f:
@@ -508,6 +538,9 @@ def _trial_details(items,trials,local=()):
 
 
 def details(t,name):
+    if t.color:
+        import color_steps
+        return color_steps.details(t,name,status(t,name),word)
     if t.edged:
         import edge_steps
         if edge_steps.handles(t,name):
@@ -516,6 +549,10 @@ def details(t,name):
     group,condition,method=STEPS[name]
     state=status(t,name)
     f,r=t.facts,t.report
+    if name=='balance_rim' and (f.get('balance_tone') or
+                                (state=='off' and not f.get('has_grid') and not f.get('edge_period'))):
+        condition='网点复核后回退平涂，不透明度在 12% 和 86% 之间，轮廓两侧底色稳定且接近。'
+        method='逐段核对轮廓两侧相反的明暗偏差。只校正连续出现的亮暗带，避开墨线和已修正像素。'
     decision=t.reasons.get(name)
     if state=='off':
         decision=decision or _skipped(t,name)
@@ -533,9 +570,17 @@ def details(t,name):
     elif state=='still' and not decision:
         decision='phase_mask' if name in ('phase','adaptive','phase_commit') and f.get('phase_weighted') else 'unknown'
     items=[word('applied',f"{t.count(name):,}") if state=='changed' else word(state)]
+    if name in ('line_screen','line_rim') and r.get('line_pixels'):
+        items.append(word('line_stats',f"{r['line_period_px']:.3f}",r['line_phase_deg']))
     if decision and state!='changed':
         items.append(word(decision))
     if name=='corner':_corner_stats(items,f)
+    if name=='span' and f.get('span_candidates'):
+        items.append(word('span_pairs',f['span_paired'],f['span_candidates']))
+    if name=='white' and 'white_near' in f:
+        items.append(word('paper_need',f['white_near'],10))
+    if name=='noisy' and 'noisy_pairs' in f:
+        items.append(word('paper_need',f['noisy_pairs'],8))
     if name=='balance_rim':_balance_stats(items,f,r)
     if name=='dark_rim' and 'dark_counts' in f:
         counts=f['dark_counts']
@@ -611,7 +656,7 @@ def details(t,name):
         if f.get('compact_sides'):items.append(word('compact_sides',f['compact_sides']))
     elif name=='paired_check' and r.get('strip_candidate'):
         items.append(word('accepted'))
-    elif group=='texture' and 'fits' in f:items.append(word('fits',f['fits']))
+    elif group=='texture' and name!='line_screen' and 'fits' in f:items.append(word('fits',f['fits']))
     items.append(f"{f['short']:.1f} × {f['long']:.1f} px")
     items.append(tr('不透明度 {0}',f"{r['opacity_used']:.2%}"))
     return tr(condition),tr(method),' · '.join(items)

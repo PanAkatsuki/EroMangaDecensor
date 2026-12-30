@@ -22,6 +22,19 @@ def record(name, pixels=None, part=None):
         trace.record(name,pixels,part)
 
 
+def color_step(name,pixels):
+    """Record RGB snapshots in the solver's coordinates, before overlap arbitration."""
+    trace=active()
+    if trace is None:return
+    before=trace.color_state
+    after=before.copy()
+    if trace.crop is not None:
+        source,target=trace.crop
+        after[target]=np.clip(np.rint(pixels[source]),0,255).astype('uint8')
+    trace.record_rgb(name,before,after)
+    trace.color_state=after
+
+
 def apply(name, operation, *args, **kwargs):
     """Record the output of this specific operation before the next one runs."""
     pixels = operation(*args, **kwargs)
@@ -80,8 +93,13 @@ class Audit:
         self.configure('uniform')
 
     def configure(self,kind):
+        self.color=kind=='color'
         self.edged=kind=='edge'
-        if self.edged:
+        if self.color:
+            import color_steps
+            self.groups,self.owner=color_steps.GROUPS,color_steps.OWNER
+            self.previews=self.groups
+        elif self.edged:
             import edge_pipeline
             self.groups,self.owner=edge_pipeline.GROUPS,edge_pipeline.OWNER
             self.previews=dict(self.groups,adaptive=PHASE_WRITES)
@@ -123,6 +141,10 @@ class Audit:
         self.shape=self.tone.shape
         self.prior=weights[self.region].copy()
         self.crop=None
+        if self.color:
+            self.color_state=self.original
+            self.record('rgb_palette')
+            return
         if step>=0:
             self.record('meter')
             self.record('detect')
@@ -320,9 +342,9 @@ def inspect(image,regions,index,**options):
     import bookmode
     import surfaces
     box=regions[index]
-    if (box.color_page or bookmode.requested(box,options.get('block_type','edge')) not in ('uniform','edge')
+    if not box.color_page and (bookmode.requested(box,options.get('block_type','edge')) not in ('uniform','edge')
             or surfaces.requested(box,options.get('surface',surfaces.DEFAULT))!=surfaces.GRID):
-        raise ValueError('A B&W halftone box is required')
+        raise ValueError('A color or B&W halftone box is required')
     trace=Audit(index)
     token=current.set(trace)
     try:

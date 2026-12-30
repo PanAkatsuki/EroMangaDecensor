@@ -1,4 +1,4 @@
-"""Signed edge balance for a single verified halftone grid.
+"""Signed edge balance using a verified grid or stable flanking tones.
 
 Only the two flanks enter the local screen model. Estimate shared offsets
 and contrast errors on the contour and its inner shoulder separately.
@@ -101,11 +101,75 @@ def _window(side,values,grid,sl):
     return np.sign(err)*np.minimum(abs(err),np.maximum(0.,-np.sign(err)*shift))
 
 
+def _tone_window(side,values,sl):
+    """A one-pixel reversal across the contour, without assuming a dot pitch."""
+    d,t,v=side.d[sl],side.t[sl],values[sl]
+    # Estimate the backing away from both the fringe and its first shoulder.
+    # Reject ink, unrelated tones and dense texture before testing for a pair.
+    flanks=[]
+    for region in ((d>=-5.)&(d< -1.6),(d>=2.)&(d<5.)):
+        a=v[region]
+        if a.size<16 or np.ptp(t[region])<7.:
+            return
+        mid=np.median(a)
+        dev=np.abs(a-mid)
+        scatter=np.median(dev)
+        if mid<95. or scatter>12. or (dev>25.).mean()>.18:
+            return
+        flanks.append((mid+np.clip(a-mid,-18.,18.).mean(),scatter))
+    (outer,sa),(inner,sb)=flanks
+    if abs(inner-outer)>10.:
+        return
+    noise=.5*(sa+sb)
+    expected=outer+(inner-outer)*np.clip((d+3.3)/6.8,0.,1.)
+    error=expected-v
+    # A stroke can cross the boundary at an angle. Exclude its neighbours
+    # from the observations as well as from the final correction.
+    ink=(abs(d)<1.65)&(abs(error)>40.)
+    safe=abs(error)<36.
+    if ink.any():
+        safe &= np.min(abs(t[:,None]-t[ink]),axis=1)>1.1
+    bands=((d>=-1.)&(d<0.),(d>=0.)&(d<1.))
+    middle=.5*(t[0]+t[-1])
+    biases=[]
+    for band in bands:
+        use=band&safe
+        if use.sum()<8 or use.sum()<.70*band.sum():
+            return
+        diff=error[use]
+        level=.5*(np.median(diff)+diff.mean())
+        if not max(3.5,.55*noise)<=abs(level)<=26.:
+            return
+        # Require the same direction along both halves of the edge. A
+        # crossing or an isolated bright spot cannot justify an entire strip.
+        for half in (use&(t<middle),use&(t>=middle)):
+            if half.sum()<3 or np.sign(level)*error[half].mean()<.22*abs(level):
+                return
+        if np.mean(np.sign(level)*diff>1.)<.70:
+            return
+        biases.append(level)
+    a,b=biases
+    # Oblique low-contrast screens can run parallel to the contour. Require
+    # the reversal to stand out from the scatter of the neighbouring rows.
+    if a*b>=0. or abs(a-b)<max(9.,2.35*noise):
+        return
+    # Subtract a common bias from each row so the texture within the row
+    # survives. Taper near corners and outliers, and never transfer pixels.
+    bias=np.where(bands[0],a,b)
+    protect=safe&(bands[0]|bands[1])
+    strength=unit((side.end[sl]-1.25)/2.5)*unit((31.-abs(error-bias))/12.)
+    strength*=unit((16.+np.sign(bias)*error)/12.)
+    return .93*np.clip(bias,-17.,17.)*strength*protect
+
+
 def refine(reference,pixels,active,contour,grid,report,write):
     out=pixels
     # Only borrow support for sides where no regular window can fit.
-    short=[s for s in contour.sides if compact_rim.short(s,grid.period)]
-    extra,requested,tested,accepted=compact_rim.proposals(pixels,contour,grid,short)
+    if grid is None:
+        extra,requested,tested,accepted={},0,0,0
+    else:
+        short=[s for s in contour.sides if compact_rim.short(s,grid.period)]
+        extra,requested,tested,accepted=compact_rim.proposals(pixels,contour,grid,short)
     compact_pixels=compact_edges=up=down=0
     writable=False
     for side in contour.sides:
@@ -113,17 +177,27 @@ def refine(reference,pixels,active,contour,grid,report,write):
         pos=side.y,side.x
         data=pixels[pos]
         allowed=(write[pos]>0.)&(active[pos]>0.)&(np.abs(reference[pos]-data)<.001)
-        allowed&=(side.d> -1.15)&(side.d<2.55)
+        if grid is None:
+            allowed&=(side.d>=-1.)&(side.d<1.)
+        else:
+            allowed&=(side.d> -1.15)&(side.d<2.55)
         if not np.any(allowed):
             continue
         writable=True
         compact=side.index in extra
         if compact:
             total,weight=extra[side.index],1.
-        elif compact_rim.short(side,grid.period):
-            continue
         else:
-            width=min(np.ptp(t),np.clip(13.*grid.period,32.,56.))
+            if grid is None:
+                if np.ptp(t)<9.:
+                    continue
+                # Two half-windows, each with room for at least four pairs
+                # even when some samples are lost to ink or a corner.
+                width=min(np.ptp(t),18.)
+            else:
+                if compact_rim.short(side,grid.period):
+                    continue
+                width=min(np.ptp(t),np.clip(13.*grid.period,32.,56.))
             centers=np.linspace(t[0]+width/2.,t[-1]-width/2.,
                                 1+int(np.ceil(2.*(np.ptp(t)-width)/width)))
             total,weight=np.zeros_like(t),np.zeros_like(t)
@@ -134,7 +208,7 @@ def refine(reference,pixels,active,contour,grid,report,write):
                 if not allowed[sl].any():
                     continue
                 tested+=1
-                step=_window(side,data,grid,sl)
+                step=_tone_window(side,data,sl) if grid is None else _window(side,data,grid,sl)
                 taper=.10+.90*unit(1.-2.*np.abs(t[sl]-mid)/width)
                 weight[sl]+=taper
                 if step is not None:

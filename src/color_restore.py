@@ -8,6 +8,7 @@ from PIL import Image
 import engine55
 import frame_edit
 import inner_tone
+import pixel_trace as audit
 import polyshape as poly
 from rim_geometry import Contour
 
@@ -260,6 +261,8 @@ def solve_page(src,pal,r):
     y=pal.y[sl]
     report=dict(algorithm='color',color_page=True,color_toned=pal.toned,period_px=0.,
                 opacity_used=0.,surface_used='color',fine_pixels=0,block_type_used='color')
+    audit.patch(sl,np.s_[:,:])
+    audit.facts(toned=pal.toned,full_chroma=pal.full_chroma)
     if y.size==0 or r.override==0:
         return sl,raw,np.zeros_like(y),report
     if y.size>2400000:
@@ -271,6 +274,8 @@ def solve_page(src,pal,r):
     contour=Contour(y.shape,np.s_[:,:],None,None,coords,depth)
     pairs=collect(raw,depth,contour)
     fit=estimate(pairs,pal)
+    audit.record('rgb_meter')
+    audit.facts(color_pairs=len(pairs))
     small=None
     if not pairs:
         import color_small
@@ -295,13 +300,16 @@ def solve_page(src,pal,r):
         mask=color_small.coverage(y,depth,contour,coords,small,report)
     else:
         mask=coverage(y,depth,contour,alpha,floor,report)
+    audit.record('rgb_coverage')
     grid=None
     if 22<=min(y.shape) and y.size<450000:
+        audit.record('rgb_grid')
         signal=np.clip((y-floor)*255./max(24.,255.-floor),0.,255.).astype('f')
         grid=adaptive_screen.detect(signal,depth)
     if grid is not None:report['period_px']=round(float(grid.period),4)
     calibrated=None
-    if small is None and (not pal.toned or retry_rgb) and fit is not None and grid is None:
+    # A periodic texture does not imply that the three channels attenuate equally.
+    if small is None and (not pal.toned or retry_rgb) and fit is not None:
         import color_response
         calibrated=color_response.restore(raw,depth,contour,mask,report,measured,r.override)
     if calibrated is not None:
@@ -312,8 +320,10 @@ def solve_page(src,pal,r):
         return sl,raw,np.zeros_like(y),report
     elif pal.toned and not pal.full_chroma:
         restored=tone_restore(y,depth,mask,alpha,floor,grid is not None)
+        if audit.active():audit.color_step('rgb_tone',raw+(restored-y)[...,None])
         if small is not None:
             restored=color_small.stabilize(restored,mask,small,floor,alpha)
+            if audit.active():audit.color_step('rgb_small',raw+(restored-y)[...,None])
         # 局部色度按反算后的低频明度求值。保留部分原有色差细节以衔接网纹，
         # 跨边色度已参与编码，外框内的柔边也按低频覆盖率渐变。
         low=blur(y)
@@ -327,12 +337,14 @@ def solve_page(src,pal,r):
             residual*=.4
         chroma=pal.chroma(new)+.55*residual
         fixed=restored[...,None]+(raw-y[...,None])*(1.-amount)+amount*chroma
+        audit.color_step('rgb_chroma',fixed)
         write=spread
     else:
         tr=np.maximum(.05,1.-mask*alpha)
         fixed=ink+(raw-ink)/tr[...,None]
         if pal.toned:
             fixed=np.where((y>=floor)[...,None],fixed,raw)
+        audit.color_step('rgb_direct',fixed)
         write=mask
     inside=poly.raster(r.outline(),sl)&(write>.001)
     return sl,np.clip(fixed,0.,255.),np.where(inside,write,0.),report

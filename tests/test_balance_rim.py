@@ -96,6 +96,84 @@ def clipping():
     assert np.array_equal(balance_rim.refine(prev,data,mask*0.,contour,fit,{},allow),data)
 
 
+def tone_pairs():
+    """No periodic reference. Only a persistent two-sided fringe is eligible."""
+    y,x=np.indices((142,168))
+    rng=np.random.default_rng(107)
+    for angle in (0.,-17.,37.,79.):
+        box=clean_beta.Region(84.,71.,96.,34.,angle,override=.48)
+        sides,_,mask=engine55.geometry(x.shape,box.rect())
+        d=np.minimum.reduce(sides)
+        contour=Contour(d.shape,np.s_[:,:],box.rect(),None)
+        allow=mask>0.
+        tone=203.+.06*x+.03*y+rng.normal(0.,1.8,x.shape)
+        stripe=(d>=-1.)&(d<1.)
+        pair=np.where(d<0.,-12.,13.)*stripe
+        for control in (tone,tone-18.*stripe,tone+24.*(d>=0.),
+                        tone-17.*np.exp(-.5*(d/.7)**2),tone+pair*(abs(x-84.)<2.),
+                        np.where(abs(d)<.65,34.,tone),tone+40.*np.cos(1.6*x)*np.cos(1.6*y)):
+            assert balance_rim.refine(control,control,mask,contour,None,{},allow) is control,angle
+        for sign in (-1,1):
+            ink=abs(x+.2*y-96.)<1.5
+            truth=np.where(ink,22.,tone)
+            data=truth+sign*pair*(~ink)
+            prev=data.copy()
+            report={}
+            out=balance_rim.refine(data,data,mask,contour,None,report,allow)
+            assert np.array_equal(data,prev)
+            changed=out!=data
+            assert not changed[ink|~stripe].any()
+            assert min(report['balance_up'],report['balance_down'])>0
+            assert changed.sum()==report['balance_pixels']
+            assert abs(out-truth).sum()<.50*abs(data-truth).sum(),(angle,sign)
+            partial=balance_rim.refine(data,data,mask,contour,None,{},allow&(x<86))
+            assert np.array_equal(partial,np.where(x<86,out,data))
+            assert balance_rim.refine(data,data,mask*0.,contour,None,{},allow) is data
+            prior=data.copy()
+            prior[y<72]+=1.
+            locked=balance_rim.refine(data,prior,mask,contour,None,{},allow)
+            assert np.array_equal(locked[y<72],prior[y<72])
+
+
+def weak_controls():
+    from test_weak_screen import sample as weak
+    # Exercise the fallback directly even when the real detector would
+    # recognize the screen and use the phase-aware path.
+    for angle in (24.,45.,47.,84.):
+        for pitch in (2.48,3.44,4.15):
+            for seed in (0,4,8):
+                im,b,d,_=weak(angle,pitch,seed=seed)
+                _,_,mask=engine55.geometry(d.shape,b.rect())
+                contour=Contour(d.shape,np.s_[:,:],b.rect(),None)
+                data=np.array(im.convert('L'),float)/(1.-b.override*mask)
+                assert balance_rim.refine(data,data,mask,contour,None,{},mask>0.) is data
+
+
+def tone_pipeline():
+    import halftone_steps as steps
+    import frame_edit, inner_tone
+    for polygon in (False,True):
+        b=clean_beta.Region(84.,71.,96.,34.,17.,override=.48,independent=True)
+        if polygon:
+            q=tuple(tuple(b.point(*p)) for p in ((-1,-1),(.7,-1),(1,-.3),(1,1),(-1,1)))
+            b=frame_edit.inner_shape(b,q)
+            d,mask,_=inner_tone.geometry(q,np.s_[0:142,0:168])
+        else:
+            sides,_,mask=engine55.geometry((142,168),b.rect())
+            d=np.minimum.reduce(sides)
+        for sign in (-1,1):
+            bias=sign*np.where(d>=0.,12.,-12.)*(abs(d)<1.)
+            raw=np.rint((206.+bias)*(1.-.48*mask))
+            im=Image.fromarray(raw.astype('uint8')).convert('RGB')
+            trace=pixel_trace.inspect(im,[b],0,block_type='uniform',surface=surfaces.GRID)
+            assert trace.facts['balance_tone'] and trace.report['surface_used']=='flat'
+            assert trace.count('balance_rim')==trace.report['balance_pixels']>0
+            assert steps.word('balance_tone') in steps.details(trace,'balance_rim')[-1]
+            before,after=trace.pair('balance_rim')
+            assert np.array_equal(before[~trace.owned],after[~trace.owned])
+            assert abs(after.astype(float)-206.).sum()<abs(before.astype(float)-206.).sum()
+
+
 def routes():
     from test_phase_match import small
     from test_tone_rim import pipeline as no_grid
@@ -107,9 +185,10 @@ def routes():
     assert not t.facts['has_grid'] and t.facts['rim_recheck']
     assert t.history.index('verify')<t.history.index('phase_rim')<t.history.index('balance_rim')
     im,b=no_grid()
-    with patch.object(balance_rim,'refine',side_effect=AssertionError('grid not confirmed')):
+    with patch.object(balance_rim,'_window',side_effect=AssertionError('grid not confirmed')):
         _,(r,)=solve(im,[b])
         assert r['tone_rim_pixels']>0
+    with patch.object(balance_rim,'refine',side_effect=AssertionError('wrong restoration mode')):
         for kind,mode in [('uniform','flat'),('edge','flat'),('edge',surfaces.GRID)]:
             repair.restore(im,[b],block_type=kind,surface=mode)
     im,b=pipeline()
@@ -142,6 +221,9 @@ def integration():
 if __name__=='__main__':
     cv2.setNumThreads(1)
     clipping()
+    tone_pairs()
+    weak_controls()
+    tone_pipeline()
     routes()
     geometry()
     integration()

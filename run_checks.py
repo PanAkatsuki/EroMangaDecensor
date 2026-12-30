@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
-TESTS = """locales small_tone narrow_tone color_small foreground color_response draft_scan color color_modes initial_edge polygon_initial mixed_rim screened_rim chroma sampling contour_rim rotation_menu manual_pick selection modular menus release migration modes noisy_paper white surface library frames lite phase_screen phase_regular sparse_phase seven_stages page_screen phase_match weak_screen small_grid tone_rim dark_rim balance_rim compact_rim pixel_inspector edge_inspector step_preview pale_rim narrow_rim paper_rim mixed_paper near_corner narrow_screen strip_edge paper_span paper_halo mild_halo paired_rim local_band fallback_paper compact_paper thin_strip micro_strip strip_phase phase_gaps gradient_rim phase_rim segment_rim continuous inverse_guards local_guards inner import smart_validation""".split()
+TESTS = """locales small_tone narrow_tone color_small foreground color_response color_inspector color_detail draft_scan color color_modes initial_edge polygon_initial mixed_rim screened_rim chroma sampling contour_rim rotation_menu manual_pick duplicate selection modular menus release migration modes noisy_paper white surface library frames lite phase_screen phase_regular sparse_phase seven_stages page_screen phase_match weak_screen small_grid tone_rim dark_rim line_screen balance_rim compact_rim pixel_inspector edge_inspector step_preview pale_rim narrow_rim paper_rim mixed_paper near_corner narrow_screen strip_edge paper_span paper_halo mild_halo paired_rim local_band fallback_paper compact_paper thin_strip micro_strip strip_phase phase_gaps gradient_rim phase_rim segment_rim continuous inverse_guards local_guards inner import smart_validation""".split()
 
 
 def main():

@@ -26,6 +26,38 @@ def span(r):
     q=np.asarray(r.outline()+inner(r))
     return q.min(0),q.max(0)
 
+def duplicate(r,regions,size):
+    """按原框方向优先排在长边旁，保留内外框的相对位置。"""
+    axes=np.asarray(r.axes())
+    def bounds(box):
+        points=np.asarray(box.outline()+inner(box))@axes.T
+        return points.min(0),points.max(0)
+
+    lo,hi=bounds(r)
+    occupied=[bounds(box) for box in regions]
+    low,high=span(r)
+    # 原框可能贴着画布边缘，允许向内移，但不能把已有轮廓推出去更多。
+    minimum=np.minimum(0.,-low)
+    maximum=np.maximum(0.,size-high)
+    best=None
+    least_overlap=float('inf')
+    for i in np.argsort(hi-lo):
+        for sign in (1,-1):
+            delta=sign*axes[i]*(hi[i]-lo[i]+3.)
+            shift=np.clip(delta,minimum,maximum)
+            center=np.clip(r.center()+shift,0.,size)
+            offset=axes@(center-r.center())
+            if np.linalg.norm(offset)<1e-6:continue
+            overlap=sum(np.prod(np.maximum(0.,np.minimum(hi+offset,b)-np.maximum(lo+offset,a)))
+                        for a,b in occupied)
+            if overlap>=least_overlap:continue
+            # adjust 清除旧位置的自动测光与检测分数，保留手动不透明度。
+            candidate=replace(r,origin='manual').adjust(x=float(center[0]),y=float(center[1]))
+            if not usable(candidate,size):continue
+            if overlap==0:return candidate
+            best,least_overlap=candidate,overlap
+    return best
+
 def pivot(r,target):
     if target!='outer' or not r.vertices:return r.center()
     # 面积重心不会因在直边上加点而改变。

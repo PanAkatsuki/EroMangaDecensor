@@ -1,4 +1,4 @@
-"""Non-modal pixel inspector for the editor's selected B&W halftone box."""
+"""Non-modal pixel inspector for a color or B&W halftone box."""
 import queue
 import threading
 import tkinter as tk
@@ -26,7 +26,7 @@ def supported(ed):
     if not ed.im or not ed.valid():
         return False
     r=ed.regions[ed.sel]
-    return (not r.color_page and bookmode.requested(r,ed.block_type) in ('edge','uniform')
+    return r.color_page or (bookmode.requested(r,ed.block_type) in ('edge','uniform')
             and surfaces.requested(r,ed.surface)==surfaces.GRID)
 
 
@@ -75,6 +75,8 @@ def render(trace,name,view):
         if layer.before.ndim==2:
             rgbdiff=layer.after.astype('i')-layer.before
             pure_color=(np.ptp(rgbdiff,axis=1)>0) if name in ('chroma','finish') else np.zeros(layer.count,bool)
+            if trace.color:
+                pure_color=np.ptp(rgbdiff,axis=1)*500>abs(_channel(rgbdiff))
         else:
             pure_color=np.zeros(layer.count,bool)
         delta=_channel(layer.after)-_channel(layer.before)
@@ -325,12 +327,14 @@ class Inspector:
         periods=report.get('screen_local_periods') or ([report['period_px']] if report.get('period_px') else [])
         period=' / '.join(f'{p:.3f}' for p in periods)+' px' if periods else word('no_period')
         alpha=tr('不透明度 {0}',f"{report['opacity_used']:.1%}")
-        kind=tr('有边缘' if trace.edged else '无边缘')
+        kind=tr('彩色') if trace.color else tr('有边缘' if trace.edged else '无边缘')
+        self.layouts['stage_view'].config(text=word('rgb_stages' if trace.color else 'stage_view'))
         self.meta.config(text=f"{kind}    ·    {period}    ·    {alpha}    ·    "+
                          word('total',f"{trace.count('final'):,}"))
         changed=[m for m in trace.history if trace.count(m)>0]
         self.count.config(text=word('track',len(trace.history),len(changed)))
         prefer=('edge_transition','edge_profile','split_band','phase','edge_mix') if trace.edged else ('secondary','verify','phase')
+        if trace.color:prefer=('rgb_join','rgb_local','rgb_chroma','rgb_response','rgb_direct')
         focus=next((k for k in prefer if k in changed),'final')
         if focus=='final' and changed:
             extra=[k for k in changed if k!='inverse']

@@ -58,6 +58,7 @@ Filter by local grid and calibrate tone and contrast. Expand for phase weights a
 | Narrow-box phase | Narrow Flat fallback with a weak candidate, or a 3.5 to under 6.5 px strip with a reliable grid but insufficient deep samples | Check both screen directions. Tiny strips must match both flanks and both interior halves before filtering along the long axis. Lift a sustained dark bias only with automatic opacity and matching flank tones. Skip earlier edits. |
 | Verified phase | A rectangle fell back to Flat with a candidate period or room for small-box checks | Check both directions inside and outside. Small boxes use two window sizes and sample minimums based on usable area. Small boxes and weak local periods must pass the deep and split checks. Thin strips can be rechecked by section. Filter only untouched interior pixels. SNR shows score and minimum. Phase limits are 32° inside and 36° deep. |
 | Deferred phase blend | Phase evaluation reserved an interior adjustment | Apply global refinement and local filtering after rim and paper measurements. Local filtering skips changed pixels. |
+| Line screen recovery | No verified two-axis grid, short side at least 10 px, and continuous lines across the mask | Check pitch and phase in both halves and compensate for fading or excess noise while protecting strokes. |
 
 ## 5. Edge recovery
 
@@ -79,6 +80,7 @@ Share edge references. Choose paired strip or local band correction and avoid br
 | Luminance edge without a grid | Flat fallback after screen checks, opacity above 12% and below 86% | Compare both sides of the contour. Lift only consistent dark bands near the edge, avoiding ink and previously corrected pixels. |
 | Bidirectional edge correction | A single confirmed grid and enough phase samples on both sides | For small boxes, share phase and compatible background samples. Check each edge independently. Correct opposing light and dark bands separately and skip prior edits. |
 | Local dark rim | One grid or none, opacity between 12% and 86%, edge length at least 12 px | Compare the source and inverse across each edge. Require a continuous trough that recovers inward. A single row needs support from another side. Skip ink and prior edits. |
+| Line screen edges | A verified line screen and reliable samples near the edge | Match the brightness and phase of the surrounding lines. Skip pixels that already received a correction. |
 
 ## 6. Paper cleanup
 

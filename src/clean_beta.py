@@ -637,6 +637,7 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         self.compare_menu.add_command(label=tr('与基础精修对比'),command=lambda:self.preview(True,kind='split'))
         tk.Frame(toolbar,bg='#465260',width=1,height=21).pack(side='left',padx=8)
         self.btn(toolbar,'add',tr('新增框 N'),self.toggle_draw)
+        self.btn(toolbar,'duplicate',tr('复制框')+' Ctrl+D',self.duplicate)
         self.btn(toolbar,'delete',tr('删除 Del'),self.delete,style='delete')
         self.btn(toolbar,'undo',tr('撤销'),lambda:self.history(False))
         self.btn(toolbar,'redo',tr('重做'),lambda:self.history(True))
@@ -654,12 +655,13 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         def toolbar_size(event):
             # Windows 的字号会跟随 DPI 放大，窄窗口中按可用宽度给工具栏字号设置上限。
             scale=float(toolbar.tk.call('tk','scaling'))
-            font_px=min(round(10*scale),max(12,min(15,(event.width-258)//54)))
-            compact=event.width<990 or 10*scale>font_px+1
+            font_px=min(round(10*scale),max(12,min(15,(event.width-280)//65)))
+            compact=event.width<1130 or 10*scale>font_px+1
+            self.buttons['duplicate'].config(text=tr('复制框')+('' if event.width<1130 else ' Ctrl+D'))
             self.page_count.config(font=(FONT,-min(font_px,round(9*scale)),'bold'))
             for b in self.buttons.values():
                 if b.master in (toolbar,pager):
-                    b.config(padx=(3 if event.width<960 else 6) if compact else 9,font=(FONT,-font_px))
+                    b.config(padx=(3 if event.width<980 else 6) if compact else 9,font=(FONT,-font_px))
         toolbar.bind('<Configure>',toolbar_size)
 
         from typebar import TypeBar
@@ -1106,7 +1108,7 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         self.page_count.config(text=f'{self.page_pos+1} / {len(self.page_items)}' if self.page_items else '— / —')
         for name,b in self.buttons.items():
             enabled=(not self.busy and (name in ('open','book','batch','import','step') or self.im is not None))
-            if name in ('delete','auto','left','right','snap','fine','frame_type','frame_color'):enabled&=self.valid() and self.mode!='original'
+            if name in ('duplicate','delete','auto','left','right','snap','fine','frame_type','frame_color'):enabled&=self.valid() and self.mode!='original'
             if name=='inspect':enabled &= pixel_inspector.supported(self)
             if name=='reset':
                 r=self.regions[self.sel] if self.valid() else None
@@ -1278,6 +1280,8 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         if requested in surfaces.INVERSE:
             if actual is None:hint=tr('网点 · 局部自适应')
             elif actual['opacity_used']==0:hint=tr('不透明度为零，保留原图')
+            elif actual.get('line_pixels'):
+                hint=tr('单向线纹 · {0} px · 调整 {1} 像素', f"{actual['line_period_px']:.3f}",actual['line_pixels'])
             elif actual.get('dark_rim_pixels'):
                 hint=tr('未检出网点 · 局部深色边缘 {0} 像素' if actual['surface_used']=='flat'
                         else '局部深色边缘 {0} 像素',f"{actual['dark_rim_pixels']:,}")
@@ -1380,6 +1384,8 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
                 elif actual.get('color_skip'):hint=tr('参考不足，请手动调不透明度')
                 elif not actual.get('opacity_used'):hint=tr('不透明度为零，保留原图')
                 elif actual.get('color_small'):hint=tr('彩色 · 小框联合测光')
+                elif actual.get('color_local_samples'):
+                    hint=tr('彩色 · 局部校色 + 网纹保留' if p and (actual.get('color_seam') or actual.get('color_ringing')) else '彩色 · 局部色差校准')
                 elif not actual.get('color_toned'):hint=tr('彩色 · 局部 RGB 反算')
                 else:hint=tr('彩色 · 网点 {0} px', f'{p:.3f}') if p else tr('彩色 · 渐变与线稿')
         elif actual and actual.get('small_tone'):
@@ -1715,7 +1721,8 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             if nearest[0]*self.zoom<=min(4.5,max(2.5,min(r.h,r.w)*self.zoom*.33)):return ('edge',self.sel,nearest[1])
             if self.target!='both' and frames.within(r,p,self.target):return ('move',self.sel)
         hits=[(r.w*r.h,i) for i,r in enumerate(self.regions) if frames.within(r,p,self.target)]
-        if hits:return ('move',min(hits)[1])
+        # 等大的框局部重叠时，优先拖动刚选中的副本。
+        if hits:return ('move',min(hits,key=lambda hit:(hit[0],hit[1]!=self.sel))[1])
         if self.target=='inner':
             for i,r in enumerate(self.regions):
                 if r.inside(p):return ('select',i)
@@ -1936,6 +1943,29 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             i=self.sel
             self.commit(self.regions[:i]+(r,)+self.regions[i+1:],i,keep_mode)
 
+    def duplicate(self):
+        if (self.busy or not self.im or self.temp or self.drag or self.tuning
+                or self.slider_start is not None or self.mode=='original'):return
+        if not self.valid():
+            self.msg(tr('请先在编辑框视图点选目标，选中后边框会变为黄色。'))
+            return
+        source=self.sel
+        copy=frames.duplicate(self.regions[source],self.regions,self.im.size)
+        if copy is None:
+            self.msg(tr('画布内没有空间放置副本，请先缩小选框。'))
+            return
+        self.target='both'
+        # 放大编辑时让副本保持可见，不改变当前缩放比例。
+        if self.dual():
+            lo,hi=frames.span(copy)
+            center=self.screen((lo+hi)*.5)
+            room=self.size()
+            if np.any(center<12) or np.any(center>room-12):
+                self.origin+=room*.5-center
+        self.commit(self.regions+(copy,),len(self.regions))
+        self.canvas.focus_set()
+        self.msg(tr('已将 {0} 号框复制为 {1} 号框。拖动副本调整位置，Ctrl+Z 撤销。',f'{source+1:02d}',f'{self.sel+1:02d}'))
+
     def delete(self):
         if self.busy or not self.im:return
         if not self.valid() or self.mode=='original':
@@ -2068,6 +2098,7 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         if e.widget is self.typebar.clean_slider and k in ('left','right','up','down','home','end'):return
         if e.state&4:
             if k=='z':self.history(bool(e.state&1))
+            elif k=='d':self.duplicate()
             elif k=='y':self.history(True)
             elif k=='o':self.open()
             elif k=='b':self.batch()
