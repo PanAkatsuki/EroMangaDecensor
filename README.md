@@ -4,7 +4,12 @@ English · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
 **v2.0 · [Download for Windows x64](https://github.com/PanAkatsuki/EroMangaDecensor/releases/download/v2.0/EroMangaDecensor-v2.0-Windows-x64.zip) · Offline · [GPL-3.0-only](LICENSE)**
 
-EroMangaDecensor is a desktop editor for reducing translucent bars on manga pages. Detect regions across a book, check the outlines against a live preview, then export the pages as PNG or lossless WebP.
+> [!IMPORTANT]
+> EroMangaDecensor is designed for **semi-transparent black bars** commonly found in commercial manga. It works only where the underlying artwork is still visible. **It cannot restore artwork hidden by opaque black bars (common in doujinshi) or by mosaic pixelation.**
+>
+> The editor estimates the original pixel values from the image information that remains. Opaque bars replace the original pixels, and mosaic pixelation discards fine detail. Small models assist with [detection and local corrections](MODELS.md). The editor does not use generative AI to draw missing details.
+
+Detect regions across a book, check the outlines against a live preview, then export the pages as PNG or lossless WebP.
 
 **Choose one algorithm per book or box.** A fresh installation starts with **Flat**. For example, set a screentone book to **Halftone** and override just the boxes on a painted cover with **Color**.
 
@@ -68,7 +73,7 @@ Select a box and open **Pixel inspector**. Expand a stage to see its conditions,
 
 ## Limits and local data
 
-Use material you have permission to process. The editor estimates what remains visible through a translucent bar. A fully opaque bar destroys information that this process cannot recover. Compression, overlapping lines and inaccurate outlines can leave artifacts. Color and flat-shaded pages may need more manual review.
+Use material you have permission to process. Compression, overlapping lines and inaccurate outlines can leave artifacts. Color and flat-shaded pages may need more manual review.
 
 Processing runs locally. Windows stores preferences under `%LOCALAPPDATA%\EroMangaDecensor`. The v2 annotation library is `%LOCALAPPDATA%\EroMangaDecensor\library-v2.sqlite3`. On first use, v2 looks for the v1 `library.sqlite3` in the same directory first and reads it to create a separate copy. The two libraries are independent. Edits made after migration stay in the version that saved them. Batch records can contain local paths. Keep them private.
 
