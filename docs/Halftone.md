@@ -1,6 +1,8 @@
-# Uniform halftone processing
+# Halftone processing
 
 [English](Halftone.md) · [简体中文](Halftone.zh-CN.md) · [日本語](Halftone.ja.md)
+
+Select **Halftone** for regular dot patterns. The editor checks local darkening along the inner contour automatically. For smooth fills choose **Flat**. See [Automatic edge measurement](Bordered.md).
 
 The inspector opens on **7 stages**. Click a stage to expand it and compare its net effect. Changes to the same pixel are added within a stage. Cancellations drop out and counts can overlap across stages. **Timeline** shows the actual write order. With **All** selected, skipped steps appear last.
 
@@ -69,7 +71,7 @@ Share edge references. Choose paired strip or local band correction and avoid br
 | Initial edge fit | Rectangle with a primary grid and positive opacity | Fit the rim and retain the original texture reference. |
 | Pre-filter rim | Primary rectangular grid, width ≥ 12 px, opacity 12–86% exclusive | Correct edge transmission before phase filtering. |
 | Segmented edges | Active rectangle or polygon boundary | Measure both sides in segments to correct local shifts. |
-| Phase edges | Primary grid detected or later confirmed | Compare aligned samples against the shared pre-edge reference. |
+| Phase edges | Primary grid detected or later confirmed | Compare matching phases inside and outside each segment. Lift dark fringes, reduce bright fringes and change dot contrast only when both sample groups agree. |
 | Edge inversion | Calibrated rectangle or eligible polygon with a primary grid | Merge initial edge estimates without stacking corrections. |
 | Faint dot edges | Primary grid without conflicting fits | Reduce residual rims in pale screens. |
 | Narrow edges | One primary grid or a locally verified narrow screen, opacity strictly between 12% and 86% | Check each edge separately. For weak screens, adapt to available samples and require a dip in adjacent windows at multiple depths. Skip corrected pixels. |

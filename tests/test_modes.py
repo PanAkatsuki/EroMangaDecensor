@@ -17,7 +17,7 @@ def verify(batch):
         data=json.loads(paths['detections.json'].read_text('utf8'))
         assert (data['block_type'],data['scanner'])==(batch.block_type,batch.scanner)
         if batch.scanner=='modern':assert len(regs)>=3 and all(r.x<470 for r in regs)
-        target=engine55.restore(src,regs) if batch.block_type=='uniform' else repair.restore(src,regs,block_type='edge')
+        target=repair.restore(src,regs,algorithm=batch.surface,block_type=batch.block_type,surface=batch.surface)
         with Image.open(paths['clean.'+batch.fmt]) as actual:
             assert np.array_equal(target[0],actual)
 

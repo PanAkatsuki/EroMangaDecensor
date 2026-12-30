@@ -80,12 +80,14 @@ def read_snapshot(api,entry,image,source_sha):
     if sha(data)!=expected:raise ValueError(tr('批次保存的输入标注已改变。'))
     return decode(api,json.loads(data.decode('utf8')),image,source_sha)
 
-def snapshot(api,image,regions,held,source_sha):
+def snapshot(api,image,regions,held,source_sha,*,surface=None):
+    import algorithms
     held=api.available(held,regions)
     color=api.book_default(image,regions)
-    return {'version':product.TITLE,'book_color':color,'source_sha256':source_sha,'image_size_wh':image.size,
-            'count':len(regions),'input_kind':'manual','detections':[r.json(i,{}) for i,r in enumerate(regions,1)],
-            'withheld':[r.json(i,{'reason':why}) for i,(r,why) in enumerate(held,1)]}
+    settings={} if surface is None else dict(plan=algorithms.default(surface,color),surface=surface)
+    return {**settings,'version':product.TITLE,'book_color':color,'source_sha256':source_sha,'image_size_wh':image.size,
+            'count':len(regions),'input_kind':'manual','detections':[algorithms.serialize(r,i,{},surface) for i,r in enumerate(regions,1)],
+            'withheld':[algorithms.serialize(r,i,{'reason':why},surface) for i,(r,why) in enumerate(held,1)]}
 
 class Draft:
     """批量列表中尚未启动的任务。编辑器保存到本机标注库，用户确认导出后才创建结果目录。"""
@@ -125,4 +127,4 @@ class Draft:
             raise ValueError(tr('批量列表已变更，请从新列表重新打开页面。'))
         h=self.previous[i]
         if digest(self.original(i))!=h:raise ValueError(tr('原图已变更，未暂存。'))
-        return snapshot(api,image,regions,held,h)
+        return snapshot(api,image,regions,held,h,surface=self.surface)

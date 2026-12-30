@@ -4,7 +4,7 @@ from dataclasses import replace
 import tempfile,os,threading,json
 import numpy as np
 from PIL import Image
-import clean_beta as api,clean_batch as cb,annotations,repair,bookmode,polyshape
+import clean_beta as api,clean_batch as cb,annotations,repair,bookmode,polyshape,algorithms
 from test_color import sample
 
 def fixture():
@@ -38,6 +38,8 @@ def check():
     assert np.all(identical(im)|identical(repair.restore(im,(rgb,))[0])|identical(repair.restore(im,(mono,),block_type='uniform')[0]))
     old=annotations.snapshot(api,im,(rgb,),(),'sample')
     old.pop('book_color')
+    old.pop('plan',None)
+    old['detections'][0].pop('plan_override',None)
     old['detections'][0].pop('color_override')
     old['version']='MangaDecensor v1.20'
     old['color_page']=True
@@ -69,8 +71,8 @@ def batch(base):
     assert job.book_color
     job.run(api,workers=2)
     def verify(j):
-        bound=bookmode.bind_color(items,j.book_color)
-        ref,_=repair.restore(im,bound,block_type='uniform')
+        bound=algorithms.bind(items,j.surface,j.book_color)
+        ref,_=repair.restore(im,bound,block_type='uniform',algorithm=algorithms.default(j.surface,j.book_color),surface=j.surface)
         for i,page in enumerate(j.pages):
             assert page['status'] in cb.DONE,page
             paths=j.paths(i)

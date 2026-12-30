@@ -6,6 +6,9 @@ from pathlib import Path
 
 import app_info
 from messages import MESSAGES
+from algorithm_labels import ALGORITHM_LABELS
+
+MESSAGES.update(ALGORITHM_LABELS)
 
 LANGUAGES = {'en': 'English', 'zh': '简体中文', 'ja': '日本語'}
 

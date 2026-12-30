@@ -2,6 +2,64 @@
 import pixel_trace as audit
 from halftone_pipeline import FinishPlan
 import surfaces
+import numpy as np
+
+
+def available(contour,write):
+    """Keep original reference samples, but never apply the same lift twice."""
+    owned=getattr(contour,'border_fixed',None)
+    if owned is None:
+        return write
+    return ~owned if write is None else np.where(owned,0,write)
+
+
+def _choose(contour,grid,prior,segment,phase,local,counts):
+    """One candidate owns each changed pixel. Resolve ties on untouched flanks."""
+    import phase_rim
+    a=np.rint(segment)!=np.rint(prior)
+    b=np.rint(phase)!=np.rint(prior)
+    overlap=a&b
+    use=b&~a
+    # Preserve the reliable segment estimate by default. Local-only
+    # patches may defer to stronger phase evidence, as in the older path.
+    for coords in local:
+        use[coords]|=overlap[coords]&(phase[coords]>segment[coords])
+    if overlap.any():
+        for side in contour.sides:
+            pos=side.y,side.x
+            conflict=overlap[pos]
+            if not conflict.any():
+                continue
+            width=max(18.,6.*grid.period)
+            # Collect evidence on a common lattice for disputed samples only.
+            # Never fit the already corrected values to choose a winner.
+            for cell in np.unique(np.floor(side.t[conflict]/width)):
+                center=(cell+.5)*width
+                near=abs(side.t-center)<=.75*width
+                y,x=side.y[near],side.x[near]
+                fit=phase_rim._model(x,y,side.t[near],side.d[near],prior[y,x],grid)
+                if fit is None:
+                    continue
+                pred,_,noise,_=fit
+                if noise>18.:
+                    continue
+                choice=conflict[near]&(np.floor(side.t[near]/width)==cell)
+                old=abs(pred-prior[y,x])
+                first=abs(pred-segment[y,x])
+                second=abs(pred-phase[y,x])
+                # Small differences do not justify overruling the default.
+                clear=choice&(abs(first-second)>max(1.,.35*noise))
+                use[y[clear],x[clear]]=(second[clear]<first[clear])&(second[clear]<old[clear])
+    first=np.where(use,prior,segment)
+    result=np.where(use,phase,first)
+    up=int(np.count_nonzero(use&(phase>prior)))
+    down=int(use.sum())-up
+    counts.update(segment_pixels=int(np.count_nonzero(a&~use)),
+                  phase_edge_pixels=up+down,phase_edge_up=up,phase_edge_down=down,
+                  rim_contested=int(overlap.sum()),rim_phase_won=int(np.count_nonzero(use&overlap)))
+    audit.record('segment',first)
+    audit.record('phase_rim',result)
+    return result
 
 
 def edges(raw, pixels, win, bar, keep, opacity, grid, report, *, polygon=None, depth=None, write=None, contour=None):
@@ -16,8 +74,14 @@ def edges(raw, pixels, win, bar, keep, opacity, grid, report, *, polygon=None, d
     prior = pixels
     # 两种估计共用反算前的同一份像素。记录局部参照，以便每个位置只采用一次增量。
     local = []
-    pixels = audit.apply('segment',segment_rim.refine,raw,prior,win,bar,keep,opacity,grid,write,counts,contour=contour,local_samples=local)
-    if grid is not None:
+    write=available(contour,write)
+    if grid is not None and report.get('v2_algorithm'):
+        segment=segment_rim.refine(raw,prior,win,bar,keep,opacity,grid,write,counts,contour=contour,local_samples=local)
+        phase=phase_rim.refine(prior,prior,win,bar,keep,opacity,grid,write,counts,contour=contour)
+        pixels=_choose(contour,grid,prior,segment,phase,local,counts)
+    else:
+        pixels = audit.apply('segment',segment_rim.refine,raw,prior,win,bar,keep,opacity,grid,write,counts,contour=contour,local_samples=local)
+    if grid is not None and not report.get('v2_algorithm'):
         pixels = audit.apply('phase_rim',phase_rim.refine,prior,pixels,win,bar,keep,opacity,grid,write,counts,contour=contour,local_samples=local)
     counts.pop('edge_fit_px',None)
     for key,value in counts.items():
@@ -33,11 +97,26 @@ def restore(frame, block, pixels, active, phase_fits):
     bar, keep, limit = frame.bar, frame.keep, frame.phase_limit
     win, opacity = block.coverage, block.opacity
     contour = None
+    write = None
     if mode==surfaces.GRID and frame.uniform and not frame.modified:
         from rim_geometry import Contour
-        contour = Contour(frame.raw.shape,keep,bar,grid)
+        contour = frame.rim_contour or Contour(frame.raw.shape,keep,bar,grid)
+        frame.rim_contour = None
+        if report.get('v2_algorithm'):
+            write=np.zeros_like(win,dtype=bool)
+            write[keep]=frame.writable(win)
+            write=available(contour,write)
+        if (grid is None and not phase_fits and frame.weak_grid is None
+                and frame.local_candidate is None and block.edge_params
+                and report.get('period_fallback') and report.get('surface_used')=='flat'
+                and not report.get('screen_local_pixels') and .12<opacity<.86
+                and min(bar[3:])>=12.):
+            import soft_rim
+            candidate=soft_rim.refine(frame,block,pixels,contour)
+            pixels=candidate if write is None else np.where(write,candidate,pixels)
+            audit.record('initial',pixels)
         reference = pixels
-        pixels = edges(frame.raw,reference,win,bar,keep,opacity,grid,report,contour=contour)
+        pixels = edges(frame.raw,reference,win,bar,keep,opacity,grid,report,contour=contour,write=write)
         if block.edge_prior is not None:
             from initial_edge import select
             from edge_bands import rectangle
@@ -68,7 +147,7 @@ def restore(frame, block, pixels, active, phase_fits):
         return pixels
     # Measure residual halos last so they cannot alter interior tone estimates.
     if grid is not None and len(fits)==1:
-        pixels=screen_edges(reference,pixels,win,opacity,grid,contour,report)
+        pixels=screen_edges(reference,pixels,win,opacity,grid,contour,report,write)
     if not .12<opacity<.86 or len(fits)>1:
         return pixels
     frame.rim_contour = contour
@@ -77,7 +156,6 @@ def restore(frame, block, pixels, active, phase_fits):
 
 def final_edges(frame,block,reference,active,fits):
     """Late grid confirmation cannot change earlier measurements or paper edits."""
-    import numpy as np
     report,pixels=frame.report,block.pixels
     if len(report.get('phase_grids',()))>1 or not all(report.get('strip_phase_sections',())):
         return pixels
@@ -89,6 +167,7 @@ def final_edges(frame,block,reference,active,fits):
     contour=frame.rim_contour
     write=np.zeros_like(active,dtype=bool)
     write[frame.keep]=frame.writable(block.coverage)
+    write=available(contour,write)>0
     if grid is None:
         if not needs_tone_rim(report):
             return pixels
@@ -105,12 +184,26 @@ def final_edges(frame,block,reference,active,fits):
                            frame.bar,frame.keep,block.opacity,grid,allowed,detail,contour=contour)
         if detail.get('phase_edge_pixels'):
             report.update(detail)
-    pixels=balance_edges(reference,pixels,active,contour,grid,report,write)
-    pixels=dark_edges(frame.raw,reference,pixels,active,contour,grid,report,write)
+    pixels=remaining_edges(frame.raw,reference,pixels,active,contour,grid,report,write)
     if grid is None and report.get('period_fallback') and not report.get('screen_local_pixels'):
         import line_screen
         pixels=line_screen.refine(reference,pixels,active,frame.bar,contour.valid,write,report)
     return pixels
+
+
+def remaining_edges(raw,reference,pixels,coverage,contour,grid,report,write):
+    """Rectangles and polygon tiles share a single remaining pixel budget."""
+    write=available(contour,write)
+    if report.get('v2_algorithm'):
+        write=(write>0)&(abs(reference-pixels)<.001)
+        if not write.any():
+            return pixels
+    pixels=balance_edges(reference,pixels,coverage,contour,grid,report,write)
+    if report.get('v2_algorithm'):
+        write=write&(abs(reference-pixels)<.001)
+        if not write.any():
+            return pixels
+    return dark_edges(raw,reference,pixels,coverage,contour,grid,report,write)
 
 
 def dark_edges(raw,reference,pixels,coverage,contour,grid,report,write):

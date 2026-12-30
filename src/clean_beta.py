@@ -1,6 +1,7 @@
 """EroMangaDecensor · 本地漫画页编辑器。只读入原图，输出写入新文件夹。"""
 from __future__ import annotations
-from ui_locale import tr, LANG
+from ui_locale import tr
+import algorithms
 import app_info as product
 import sys,math,argparse,json,time,threading,queue
 from dataclasses import dataclass, replace
@@ -18,7 +19,7 @@ import help_dialog
 import pixel_inspector
 import language_menu
 import bookmode, edge_clean, angle_step, frame_edit as frames
-from modes import METHODS, COMPARE, preview_label
+from modes import METHODS, preview_label
 import polyshape as poly
 from export_format import DEFAULT, OPTIONS, result_name, write_image
 
@@ -214,8 +215,15 @@ def decode_marks(doc,size,key='detections'):
         else:
             # v1.20 的彩色为主动开启，旧黑白页跟随整本。
             color=True if bookmode.check_color(doc.get('color_page',a.get('color_page',False))) else None
-        items.append(Region(x,y,w,h,angle,est,override,score,a.get('source','detected'),fine,strength,vertices,margin,legacy,level,line_level,method,independent,inside,
-                            surface_override=local_surface,block_type_override=local_type,book_color=default,color_override=color))
+        item=Region(x,y,w,h,angle,est,override,score,a.get('source','detected'),fine,strength,vertices,margin,legacy,level,line_level,method,independent,inside,
+                    surface_override=local_surface,block_type_override=local_type,book_color=default,color_override=color)
+        if 'plan_override' in a:
+            item=algorithms.set_override(item,a['plan_override'])
+        elif 'surface' in doc and color is False and local_surface is None:
+            # This v1 box explicitly opted out of color. Resolve the *old*
+            # book's monochrome surface before adopting a new book default.
+            item=algorithms.normalize(item,doc['surface'])
+        items.append(item)
     return tuple(items)
 
 
@@ -297,10 +305,10 @@ def detect_page(im,scanner='modern',book_level=None):
     return boxes,boxes,held
 
 
-def scan_more(image,existing,scanner='modern'):
+def scan_more(image,existing,scanner='modern',*,book_level=None,use_context=True):
     from auto_select import scan
     bookmode.check(bookmode.DEFAULT_TYPE,scanner)
-    return scan(image,existing,Region)
+    return scan(image,existing,Region,book_level,use_context=use_context)
 
 
 def cli_clean(args):
@@ -311,6 +319,8 @@ def cli_clean(args):
     return None
 
 def cli_surface(args):
+    if args.algorithm:
+        return algorithms.CLI[args.algorithm] if args.algorithm!='color' else surfaces.DEFAULT
     if args.surface is not None:return surfaces.current(args.surface)
     if args.marks and args.marks.is_file():
         data=json.loads(args.marks.read_text('utf-8-sig'))
@@ -318,9 +328,11 @@ def cli_surface(args):
     return None
 
 def cli_options(parser):
-    parser.add_argument('--surface',choices=tuple(surfaces.OPTIONS),metavar='{flat,adaptive_paper}',help=tr('整本恢复算法，flat 平涂（默认），adaptive_paper 网点（含白区恢复）。旧网点选项在新任务中自动升级。'))
-    parser.add_argument('--edge-clean',type=edge_clean.level,metavar='0-100',help=tr('边缘净化强度，0 关闭，默认 80'))
-    parser.add_argument('--block-type',choices=tuple(bookmode.TYPES),help=tr('uniform 均匀透明，edge 边缘加深'))
+    parser.add_argument('--algorithm',choices=tuple(algorithms.CLI),help=tr('选择平涂、网点或彩色。本框指定优先。'))
+    # Keep v1 command files usable, without exposing the removed switches.
+    parser.add_argument('--surface',choices=tuple(surfaces.OPTIONS),help=argparse.SUPPRESS)
+    parser.add_argument('--edge-clean',type=edge_clean.level,help=argparse.SUPPRESS)
+    parser.add_argument('--block-type',choices=tuple(bookmode.TYPES),help=argparse.SUPPRESS)
 
 
 def cli_choice(args):
@@ -386,14 +398,15 @@ def save(path,im,regions,folder,render=None,withheld=(),fmt=DEFAULT,block_type='
     page_export.check_destination(folder,files)
     expected=source_hash or digest(path)
     pipeline=surfaces.check_flow(pipeline)
-    if render is None:render=repair.restore(im,regions,block_type=block_type,clean_strength=clean_strength,surface=surface,pipeline=pipeline)
+    plan=algorithms.default(surface,book_default(im,regions))
+    if render is None:render=repair.restore(im,regions,block_type=block_type,clean_strength=clean_strength,surface=surface,pipeline=pipeline,algorithm=plan)
     image,info=render
     boxes=[r.box() for r in regions]
     withheld=available(withheld,regions)
-    doc={'pipeline':pipeline,'book_color':book_default(im,regions),'source_sha256':expected,'withheld':[r.json(i,{'reason':why}) for i,(r,why) in enumerate(withheld,1)],
+    doc={'pipeline':pipeline,'plan':plan,'book_color':book_default(im,regions),'source_sha256':expected,'withheld':[algorithms.serialize(r,i,{'reason':why},surface) for i,(r,why) in enumerate(withheld,1)],
          'block_type':block_type,'scanner':scanner,'surface':surface,'clean_strength':clean_strength,'withheld_count':len(withheld),'version':product.TITLE,'output_format':fmt,'image_size_wh':im.size,'count':len(regions),
          'coordinate_system':'EXIF oriented, origin top left, clockwise angles, pixel centers at x+0.5 y+0.5',
-         'detections':[r.json(i,params) for i,(r,params) in enumerate(zip(regions,info),1)]}
+         'detections':[algorithms.serialize(r,i,params,surface) for i,(r,params) in enumerate(zip(regions,info),1)]}
     target=nullcontext(folder) if staging else page_export.transaction(folder,files,path,expected)
     with target as dest:
         write_image(image,dest/files[0],fmt)
@@ -408,9 +421,9 @@ def cli():
     p.add_argument('--version',action='version',version=product.TITLE)
     p.add_argument('image',type=Path,nargs='?')
     p.add_argument('-o','--output',type=Path,help=tr('结果目录'))
-    p.add_argument('--method',choices=tuple(METHODS),help=tr('覆盖修复方式。local 本地模型，adaptive 不用新增模型，v13 使用 Decensor175 1.3，classic 使用 Decensor175 1.2'))
+    p.add_argument('--method',choices=tuple(METHODS),help=argparse.SUPPRESS)
     p.add_argument('--marks',type=Path,help=tr('批量选择 batch.json，单页选择 detections.json'))
-    p.add_argument('--color-mode',choices=('mono','color'),help=tr('整本默认颜色，单框指定优先'))
+    p.add_argument('--color-mode',choices=('mono','color'),help=argparse.SUPPRESS)
     p.add_argument('--auto-detect',action='store_true',help=tr('新批次仅对没有可用标注的页面进行自动检测'))
     p.add_argument('--recursive',action='store_true',help=tr('批量时包含子文件夹'))
     p.add_argument('--resume',type=Path,help=tr('读取 batch.json，继续待处理页并重试失败页'))
@@ -419,7 +432,10 @@ def cli():
     p.add_argument('--format',choices=tuple(OPTIONS),help=tr('修复图格式，无损 webp 或 png'))
     cli_options(p)
     args=p.parse_args()
+    if args.algorithm and (args.surface or args.color_mode or args.method or args.block_type):
+        p.error(tr('请只指定一种恢复算法。'))
     book_color=None if args.color_mode is None else args.color_mode=='color'
+    if args.algorithm:book_color=args.algorithm=='color'
     try:
         clean=cli_clean(args)
         surface=cli_surface(args) or surfaces.DEFAULT
@@ -430,7 +446,7 @@ def cli():
         from clean_batch import Batch,DONE,REVIEW
         if not (args.resume or args.marks or args.auto_detect):p.error(tr('批量导出请指定 --marks 或 --auto-detect。'))
         if args.resume and (args.marks or args.auto_detect):p.error(tr('续跑将沿用批次的标注和自动检测设置。'))
-        if args.resume and (args.image or args.output or args.recursive or args.format or args.method or args.block_type or args.color_mode or args.surface or args.edge_clean is not None):
+        if args.resume and (args.algorithm or args.image or args.output or args.recursive or args.format or args.method or args.block_type or args.color_mode or args.surface or args.edge_clean is not None):
             p.error(tr('续跑只需指定 --resume 和已有的 batch.json。'))
         try:
             if not args.resume:kind,scanner=cli_choice(args)
@@ -474,7 +490,7 @@ def cli():
     if args.recursive:p.error(tr('--recursive 仅用于输入文件夹。'))
     if not args.image:
         if args.output or args.marks or args.method or args.color_mode:p.error(tr('请指定输入图片。'))
-        launch(args.format or DEFAULT,args.block_type,bookmode.SCANNER,args.edge_clean,args.surface)
+        launch(args.format or DEFAULT,args.block_type,bookmode.SCANNER,args.edge_clean,algorithms.CLI.get(args.algorithm,args.surface))
         return
     try:
         kind,scanner=cli_choice(args)
@@ -508,7 +524,7 @@ from autosave import AutoSave
 
 class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
     def __init__(self,root,fmt=DEFAULT,block_type=None,scanner=None,clean_strength=None,surface=None):
-        self.initial_surface=None if surface is None else surfaces.current(surface)
+        self.initial_surface=None if surface is None else (surfaces.DEFAULT if surface==algorithms.COLOR else surfaces.current(surface))
         self.surface=self.initial_surface or surfaces.DEFAULT
         self.initial_clean=clean_strength
         self.clean_strength=edge_clean.DEFAULT if clean_strength is None else edge_clean.level(clean_strength)
@@ -528,7 +544,6 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         self.live_job=None
         self.live_wait=None
         self.live_error=None
-        self.tuning=False
         self._resize_id=None
         self._layout=None
         self._view_size=None
@@ -539,8 +554,8 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         self.im=None
         self.path=None
         self.regions=()
-        self.book_color=False
-        self.initial_color=None
+        self.book_color=surface==algorithms.COLOR
+        self.initial_color=self.book_color if surface is not None else None
         self.withheld=()
         self.saved=()
         self.sel=None
@@ -561,12 +576,8 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         self.silent=False
         self.slider_start=None
         self.compare=False
-        self.compare_kind="other"
-        self.compare_on_load=False
         self.focus_frame=None
         self.default_method="local"
-        self.baseline=None
-        self.baseline_key=None
         self.sample_views={}
         self.buttons={}
         self.batch_window=None
@@ -627,14 +638,7 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         self.btn(toolbar,'edit',tr('双栏编辑'),lambda:self.switch('edit'))
         self.btn(toolbar,'original',tr('原图'),lambda:self.switch('original'))
         self.btn(toolbar,'fixed',tr('单图预览'),lambda:self.preview(False))
-        self.btn(toolbar,'compare',tr('对比 ▾'),self.show_compare)
-        self.compare_menu=tk.Menu(root,tearoff=False,bg=PANEL,fg=INK,activebackground='#325361',
-                              activeforeground=MINT,font=(FONT,-14))
-        self.compare_menu.add_command(label=tr('对比边缘净化前后'),command=lambda:self.preview(True,kind='unclean'))
-        self.compare_menu.add_command(label=tr('两种色块类型对比'),command=lambda:self.preview(True,kind='other'))
-        self.compare_menu.add_command(label=tr('与关闭降噪模型的结果对比'),command=lambda:self.preview(True,kind='adaptive'))
-        self.compare_menu.add_command(label=tr('与等透明度反算对比'),command=lambda:self.preview(True,kind='uniform'))
-        self.compare_menu.add_command(label=tr('与基础精修对比'),command=lambda:self.preview(True,kind='split'))
+        self.btn(toolbar,'compare',tr('对比'),lambda:self.preview(True))
         tk.Frame(toolbar,bg='#465260',width=1,height=21).pack(side='left',padx=8)
         self.btn(toolbar,'add',tr('新增框 N'),self.toggle_draw)
         self.btn(toolbar,'duplicate',tr('复制框')+' Ctrl+D',self.duplicate)
@@ -664,8 +668,8 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
                     b.config(padx=(3 if event.width<980 else 6) if compact else 9,font=(FONT,-font_px))
         toolbar.bind('<Configure>',toolbar_size)
 
-        from typebar import TypeBar
-        self.typebar=TypeBar(root,self.choose_type,self.choose_clean,self.choose_surface,self.choose_color)
+        from typebar import AlgorithmBar
+        self.typebar=AlgorithmBar(root,self.choose_surface)
         self.typebar.pack(fill='x',padx=15,pady=(0,7))
         body=tk.Frame(root,bg=BG)
         body.pack(fill='both',expand=True,padx=15)
@@ -709,21 +713,18 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         self.layout()
         section=tk.Frame(side,bg=PANEL)
         section.pack(fill='x',padx=10,pady=(10,4))
-        self.heading=self.text(section,tr('选区'),12,INK,True)
-        self.heading.pack(side='left',padx=3)
-        self.btn(section,'ink',tr('线稿'),self.toggle_ink,side='right')
+        self.heading=self.text(section,tr('选区'),10,INK,True)
+        self.heading.pack(side='left')
+        self.btn(section,'clear_page',tr('清空本页'),self.clear_page,
+                 side='right',style='delete').config(padx=3,pady=4,font=(FONT,-12,'bold'))
         self.btn(section,'inspect',tr('像素诊断'),lambda:pixel_inspector.show(self,FONT),
-                 side='right').config(padx=6,pady=4,font=(FONT,-12,'bold'))
+                 side='right').config(padx=3,pady=4,font=(FONT,-12,'bold'))
         local=tk.Frame(side,bg=PANEL)
         local.pack(fill='x',padx=5,pady=(0,4))
         self.text(local,tr('本框'),9,INK,True).pack(side='left',padx=(0,2))
-        self.btn(local,'frame_color',tr('颜色 ▾'),self.region_colors)
-        self.btn(local,'frame_type',tr('色块类型 ▾'),self.region_types)
         self.btn(local,'fine',tr('恢复算法 ▾'),self.region_surfaces)
-        for name in ('frame_color','frame_type','fine'):
-            self.buttons[name].pack_configure(expand=True,fill='x',padx=1)
-        for name in ('frame_color','frame_type','fine','ink'):
-            self.buttons[name].config(padx=2,pady=4,font=(FONT,-12))
+        self.buttons['fine'].pack_configure(expand=True,fill='x',padx=5)
+        self.buttons['fine'].config(padx=5,pady=4,font=(FONT,-13))
         self.held_bar=tk.Frame(side,bg=PANEL)
         self.held_bar.pack(fill='x',padx=10)
         self.held_button=tk.Button(self.held_bar,command=self.review_held,bd=0,pady=4,relief='flat',
@@ -764,29 +765,6 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         self.alpha.trace_add('write',self.slider_change)
         self.slider.bind('<ButtonPress-1>',self.slider_begin)
         self.slider.bind('<ButtonRelease-1>',self.slider_end)
-        self.edge_panel=tk.Frame(tools,bg=PANEL)
-        self.edge_value=tk.IntVar(value=100)
-        self.edge_text=self.text(self.edge_panel,tr('分区恢复强度'),9,'#99caff',True)
-        self.edge_text.pack(anchor='w',pady=(2,1))
-        self.edge_slider=tk.Scale(self.edge_panel,variable=self.edge_value,from_=0,to=100,resolution=1,
-                showvalue=0,sliderlength=17,bg='#78b5f7',troughcolor='#324655',activebackground='#baddff',
-                bd=0,highlightthickness=0,relief='flat',width=16,takefocus=0,orient='horizontal',sliderrelief='flat')
-        self.edge_slider.pack(fill='x',padx=2,pady=(1,7))
-        for action in ('<ButtonPress-1>','<B1-Motion>','<ButtonRelease-1>'):
-            self.edge_slider.bind(action,self.slide_edge)
-        self.edge_slider.bind('<MouseWheel>',self.wheel_edge)
-        bar=tk.Frame(self.edge_panel,bg=PANEL)
-        bar.pack(fill='x',pady=(2,0))
-        self.detail_value=tk.IntVar(value=100)
-        self.detail_text=self.text(bar,tr('精修 100%'),9,GOLD,True,width=10,anchor='w')
-        self.detail_text.pack(side='left')
-        self.detail_slider=tk.Scale(bar,variable=self.detail_value,from_=0,to=100,resolution=1,
-                sliderlength=17,bg='#ffce66',troughcolor='#324655',activebackground=GOLD,
-                bd=0,highlightthickness=0,relief='flat',width=16,takefocus=0,
-                orient='horizontal',sliderrelief='flat',showvalue=0)
-        self.detail_slider.pack(side='left',fill='x',expand=True,padx=(0,2))
-        for action in ('<ButtonPress-1>','<B1-Motion>','<ButtonRelease-1>','<MouseWheel>'):
-            self.detail_slider.bind(action,self.slide_detail)
         helptext=self.text(tools,tr('绿色虚线定位色块，黄线限制修复范围。\n双击当前边线加点，右键点方点删除。\n方向键微调，按住 Shift 每次移动 0.1 px。'),9,MUTED,justify='left')
         self.helptext=helptext
         def show_help(event):
@@ -802,7 +780,6 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             tools.pack_configure(pady=(1,4) if compact else (3,10))
             row.pack_configure(pady=(2,1) if compact else (7,5))
             self.slider.pack_configure(pady=2 if compact else 6)
-            self.edge_slider.pack_configure(pady=(1,2) if compact else (1,7))
             self.buttons['auto'].config(pady=1 if compact else 5,font=(FONT,-12 if compact else -14))
             for name in ('snap','reset','left','right'):
                 self.buttons[name].config(pady=3 if compact else 6)
@@ -870,182 +847,80 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
     def valid(self):
         return self.sel is not None and 0<=self.sel<len(self.regions)
 
-    def active_type(self):
-        return bookmode.requested(self.regions[self.sel],self.block_type) if self.valid() else self.block_type
+    @property
+    def algorithm(self):
+        return algorithms.default(self.surface,self.book_color)
 
-    def uses_edge(self):
-        return any(not r.color_page and bookmode.requested(r,self.block_type)=='edge' for r in self.regions)
+    def active_color(self):
+        return self.regions[self.sel].color_page if self.valid() else self.book_color
 
-    def mixed_types(self):
-        return len({bookmode.requested(r,self.block_type) for r in self.regions})>1
-
-    def type_label(self,opposite=False):
-        if not self.valid() and self.mixed_types():
-            return tr('逐框对调') if opposite else tr('混合色块')
-        value=self.active_type()
-        return bookmode.TYPES[bookmode.opposite(value) if opposite else value]
-
-    def refresh_repair(self,from_book=False):
-        if self.pending:
-            self.root.after_cancel(self.pending)
-            self.pending=None
-        self.results.clear()
-        self.baseline=self.baseline_key=self.last_result=self.live_error=None
-        if not self.im:self.controls()
-        elif self.mode=='fixed' and not from_book:
-            # 单图和对比预览原地更新。切换到反算后，净化对比不再适用。
-            other=self.comparing() and self.compare_kind=='unclean' and not self.uses_edge()
-            self.preview(kind='other' if other else None)
-        else:self.switch('edit')
-
-    def choose_type(self,kind,from_book=False):
-        job=self.batch_page[0] if self.batch_page else None
-        if self.busy or self.drag or self.tuning or self.slider_start is not None:return
-        if job and (not getattr(job,'draft',False) or job.window.running or job.window.job):return
-        self.block_type=bookmode.check(kind)[0]
-        if job:
-            if not from_book:job.window.choose_type(kind)
-            job.block_type=kind
-        elif self.path is None:
-            self.initial_block_type=kind
-            self.persist_initial=True
-            self.controls()
-            self.msg(tr('下次打开图片将使用')+bookmode.TYPES[kind]+'。')
-            return
-        elif not from_book:
-            w=self.batch_window
-            if w and not w.running and not w.job and w.source==self.path.parent and w.sid==self.sid:
-                w.choose_type(kind)
-            self.remember_choice()
-        persisted=bool(job) or bookmode.remember(self.path.parent,kind)
-        self.refresh_repair(from_book)
-        self.msg(tr('整本默认使用')+bookmode.TYPES[kind]+tr('，单独指定的色块类型保持不变。')+('' if persisted else tr('设置仅在本次运行有效。')))
+    def bind_book_color(self,previous_surface=None):
+        # Freeze v1's explicit monochrome choice before changing the book.
+        surface=previous_surface or self.surface
+        def normalized(items):
+            return tuple(algorithms.normalize(r,surface) for r in items)
+        self.regions,self.withheld=bookmode.bind_page(
+            self.im,normalized(self.regions),
+            tuple((algorithms.normalize(r,surface),reason) for r,reason in self.withheld),self.book_color)
+        self.saved=bookmode.bind_color(normalized(self.saved),self.book_color)
 
     def choose_surface(self,value,from_book=False):
         job=self.batch_page[0] if self.batch_page else None
-        if self.busy or self.drag or self.tuning or self.slider_start is not None:return
+        if self.busy or self.drag or self.slider_start is not None:return
         if job and (not getattr(job,'draft',False) or job.window.running or job.window.job):return
-        value=surfaces.current(value)
-        self.surface=value
+        value=algorithms.default(value)
+        previous=self.surface
+        self.book_color=value==algorithms.COLOR
+        if not self.book_color:self.surface=value
+        if self.im is not None:self.bind_book_color(previous)
         if job:
+            job.surface,job.book_color=self.surface,self.book_color
             if not from_book:job.window.choose_surface(value)
-            job.surface=value
-        elif not self.path:self.initial_surface=value
-        else:
+        elif self.path is None:
+            self.initial_surface,self.initial_color=self.surface,self.book_color
+        elif not from_book:
             w=self.batch_window
-            if not from_book and w and not w.running and not w.job and w.source==self.path.parent and w.sid==self.sid:
+            if w and not w.running and not w.job and w.source==self.path.parent and w.sid==self.sid:
                 w.choose_surface(value)
         if not from_book:self.remember_choice()
         save_warning=''
         if self.path and not job and not self.sid and self.draft_folder and not from_book:
             try:
                 self.sid=self.catalog.create(self.draft_folder,tr('单页编辑'),cursor=self.draft_name,
-                   settings=dict(surface=self.surface,block_type=self.block_type,book_color=self.book_color,scanner=self.scanner,
-                                 clean_strength=self.clean_strength,fmt=self.output_format.get(),method=self.default_method))
+                    settings=dict(plan=value,surface=self.surface,block_type=self.block_type,book_color=self.book_color,
+                                  scanner=self.scanner,clean_strength=self.clean_strength,fmt=self.output_format.get(),
+                                  method=self.default_method))
             except Exception as exc:save_warning=tr('整本设置未保存。')+str(exc)
-        self.refresh_repair(from_book)
-        self.msg(save_warning or tr('整本默认使用')+surfaces.OPTIONS[value]+tr('，单独设置的框保持原方式。'))
-
-    def region_colors(self):
-        self.region_menu('frame_color',tr('漫画颜色'),bookmode.COLORS,self.book_color,self.choose_region_color)
-
-    def choose_region_color(self,value):
-        if self.busy or not self.valid() or self.mode=='original':return
-        if value is not None:bookmode.check_color(value)
-        self.change_one(replace(self.regions[self.sel],color_override=value),True)
-        self.msg(tr('本框颜色跟随整本。') if value is None else tr('本框已指定为')+bookmode.COLORS[value]+tr('，切换整本默认不会改变本框。'))
-
-    def region_types(self):
-        self.region_menu('frame_type',tr('色块类型'),bookmode.TYPES,self.block_type,self.choose_region_type)
+        if self.pending:
+            self.root.after_cancel(self.pending)
+            self.pending=None
+        self.results.clear()
+        self.last_result=self.live_error=None
+        if not self.im:self.controls()
+        elif self.mode=='fixed' and not from_book:self.preview()
+        else:self.switch('edit')
+        self.msg(save_warning or tr('整本默认使用')+algorithms.choices()[value]+tr('，单独设置的框保持原方式。'))
 
     def region_surfaces(self):
-        self.region_menu('fine',tr('恢复算法'),surfaces.CHOICES,self.surface,self.choose_region_surface)
-
-    def region_menu(self,key,title,options,default,select):
         if self.busy or not self.valid() or self.mode=='original':return
         from typebar import choice_menu,show_choices
-        b=self.buttons[key]
-        r=self.regions[self.sel]
-        is_type=key=='frame_type'
-        selected=r.block_type_override if is_type else r.surface_override
-        labels=bookmode.TYPES if is_type else surfaces.OPTIONS
-        if key=='frame_color':selected,labels=r.color_override,bookmode.COLORS
-        menu=choice_menu(b)
-        menu.add_command(label=tr('第 {0} 个框 · ', f'{self.sel + 1}')+title,state='disabled')
-        choices={None:tr('跟随整本（')+labels[default]+(')' if LANG=='en' else '）'),**options}
+        button=self.buttons['fine']
+        selected=algorithms.override(self.regions[self.sel],self.surface)
+        labels=algorithms.choices()
+        menu=choice_menu(button)
+        menu.add_command(label=tr('第 {0} 个框 · ', f'{self.sel + 1}')+tr('恢复算法'),state='disabled')
+        choices={None:tr('跟随整本（{0}）',labels[self.algorithm]),**labels}
         for value,name in choices.items():
             mark='✓  ' if value==selected else '     '
-            menu.add_command(label=mark+name,command=lambda k=value:select(k))
-        show_choices(b,menu)
-
-    def choose_region_type(self,value):
-        if self.busy or not self.valid() or self.mode=='original':return
-        if value is not None:bookmode.check(value)
-        self.change_one(replace(self.regions[self.sel],block_type_override=value),True)
-        self.msg(tr('本框色块类型跟随整本。') if value is None else tr('本框使用')+bookmode.TYPES[value]+tr('，恢复算法保持不变。'))
+            menu.add_command(label=mark+name,command=lambda k=value:self.choose_region_surface(k))
+        show_choices(button,menu)
 
     def choose_region_surface(self,value):
         if self.busy or not self.valid() or self.mode=='original':return
-        if value is not None:value=surfaces.current(value)
-        self.change_one(replace(self.regions[self.sel],surface_override=value),True)
-        self.msg(tr('本框恢复算法跟随整本。') if value is None else tr('本框使用')+surfaces.OPTIONS[value]+tr('，色块类型保持不变。'))
-
-    def choose_clean(self,value):
-        job=self.batch_page[0] if self.batch_page else None
-        if self.busy or (job and not getattr(job,'draft',False)) or (self.block_type!='edge' and not self.uses_edge()):return
-        if job:
-            if job.window.running or job.window.job:return
-            job.window.choose_clean(value)
-            job.clean_strength=value
-        self.clean_strength=edge_clean.level(value)
-        if not self.path:self.initial_clean=self.clean_strength
-        self.remember_choice()
-        self.results.clear()
-        self.baseline=self.baseline_key=self.last_result=self.live_error=None
-        if not self.im:self.controls()
-        elif self.comparing() and self.compare_kind=='unclean':
-            self.preview(True,kind='unclean')
-            return
-        else:self.switch('edit')
-        self.msg(tr('边缘净化 {0}% 。仅作用于平涂分区修复的自适应模式。0% 关闭净化。', f'{value}'))
-
-    def compare_label(self,kind):
-        if kind=='other':return self.type_label(opposite=True)
-        return COMPARE[kind]
-
-    def active_color(self):
-        return self.regions[self.sel].color_page if self.valid() else self.book_color
-
-    def bind_book_color(self):
-        self.regions,self.withheld=bookmode.bind_page(self.im,self.regions,self.withheld,self.book_color)
-
-    def choose_color(self,value,from_book=False):
-        job=self.batch_page[0] if self.batch_page else None
-        if self.busy or self.drag or self.tuning or self.slider_start is not None:return
-        if job and (not getattr(job,'draft',False) or job.window.running or job.window.job):return
-        self.book_color=bookmode.check_color(value)
-        if self.im is not None:self.bind_book_color()
-        if job:
-            job.book_color=value
-            if not from_book:job.window.choose_color(value)
-        elif not self.path:
-            self.initial_color=value
-        elif not from_book:
-            w=self.batch_window
-            if w and not w.running and not w.job and w.source==self.path.parent and w.sid==self.sid:
-                w.choose_color(value)
-            self.remember_choice()
-        if self.path and not self.sid and self.draft_folder and not job and not from_book:
-            try:
-                self.sid=self.catalog.create(self.draft_folder,tr('单页编辑'),cursor=self.draft_name,
-                    settings=dict(surface=self.surface,block_type=self.block_type,book_color=value,scanner=self.scanner,
-                                  clean_strength=self.clean_strength,fmt=self.output_format.get(),method=self.default_method))
-            except Exception as exc:
-                self.refresh_repair(from_book)
-                self.msg(tr('整本颜色仅本次有效，未能保存。')+str(exc))
-                return
-        self.refresh_repair(from_book)
-        self.msg(tr('整本默认使用')+bookmode.COLORS[value]+tr('，已单独指定的框保持不变。按 A 自动选框。'))
+        if value is not None:value=algorithms.default(value)
+        self.change_one(algorithms.set_override(self.regions[self.sel],value),True)
+        self.msg(tr('本框恢复算法跟随整本。') if value is None else
+                 tr('本框已固定使用 {0}，更改整本默认值不会影响此框。',algorithms.choices()[value]))
 
     def detection_view(self,image,region=None):
         if not (region.color_page if region is not None else self.book_color):return image
@@ -1054,26 +929,17 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
 
     def current_preview_label(self):
         if self.valid():
-            if self.active_color():return tr('彩色 · 自适应')
-        elif any(r.color_page for r in self.regions):
-            return tr('黑白与彩色混合') if any(not r.color_page for r in self.regions) else tr('彩色 · 自适应')
-        elif not self.regions and self.book_color:return tr('彩色 · 自适应')
-        # 选中时显示该框的实际计算路径。整页包含不同处理方式时只显示共同类型。
-        cached=self.results.get(self.regions)
-        def route(i):
-            return preview_label(bookmode.requested(self.regions[i],self.block_type),self.regions[i].method,cached[1][i] if cached else None)
-        if self.valid():return route(self.sel)
-        if self.mixed_types():return tr('混合色块')
-        labels={route(i) for i in range(len(self.regions))}
-        if not labels:return preview_label(self.block_type,self.default_method)
-        if len(labels)==1:return next(iter(labels))
-        if cached and any(v.get('surface_requested') in ('adaptive',*surfaces.BALANCED) for v in cached[1]):return tr('多种恢复方式')
-        return tr('等透明度反算') if self.block_type=='uniform' else tr('分区恢复')
-
-    def show_compare(self):
-        b=self.buttons['compare']
-        try:self.compare_menu.tk_popup(b.winfo_rootx(),b.winfo_rooty()+b.winfo_height())
-        finally:self.compare_menu.grab_release()
+            r=self.regions[self.sel]
+            plan=algorithms.effective(r,self.surface)
+            if plan==algorithms.COLOR:return tr('彩色 · 自适应')
+            cached=self.results.get(self.regions)
+            if cached and plan==algorithms.GRID:
+                info=cached[1][self.sel]
+                return preview_label(info.get('block_type_used','uniform'),r.method,info)
+            return algorithms.choices()[plan]
+        plans={algorithms.effective(r,self.surface) for r in self.regions}
+        if len(plans)>1:return tr('多种恢复方式')
+        return algorithms.choices()[next(iter(plans),self.algorithm)]
 
     def choose_format(self,fmt):
         if self.busy or self.batch_page:return
@@ -1084,20 +950,9 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
 
     def controls(self):
         self.sync_targets()
-        edge=self.active_type()=='edge' and not self.active_color()
-        any_edge=self.uses_edge()
         draft=bool(self.batch_page and getattr(self.batch_page[0],'draft',False))
-        self.typebar.sync(self.block_type,self.busy,self.batch_page,self.clean_strength,draft,self.surface,any_edge,color=self.book_color)
+        self.typebar.sync(self.algorithm,self.busy,bool(self.batch_page) and not draft)
         self.method_label.configure(text=self.current_preview_label())
-        self.compare_menu.entryconfigure(0,state='normal' if any_edge or (edge and not self.regions) else 'disabled')
-        if edge and not self.edge_panel.winfo_manager():
-            extra={'before':self.helptext} if self.helptext.winfo_manager() else {}
-            self.edge_panel.pack(fill='x',**extra)
-            self.buttons['ink'].pack(side='right',padx=3)
-        elif not edge:
-            self.edge_panel.pack_forget()
-            self.buttons['ink'].pack_forget()
-
         fmt=self.batch_page[0].fmt if self.batch_page else self.output_format.get()
         for key,button in self.formats.items():
             col=MINT if key==fmt else MUTED
@@ -1108,7 +963,8 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         self.page_count.config(text=f'{self.page_pos+1} / {len(self.page_items)}' if self.page_items else '— / —')
         for name,b in self.buttons.items():
             enabled=(not self.busy and (name in ('open','book','batch','import','step') or self.im is not None))
-            if name in ('duplicate','delete','auto','left','right','snap','fine','frame_type','frame_color'):enabled&=self.valid() and self.mode!='original'
+            if name in ('duplicate','delete','auto','left','right','snap','fine'):enabled&=self.valid() and self.mode!='original'
+            if name=='clear_page':enabled &= bool(self.regions) and self.mode!='original'
             if name=='inspect':enabled &= pixel_inspector.supported(self)
             if name=='reset':
                 r=self.regions[self.sel] if self.valid() else None
@@ -1133,35 +989,14 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
                 b.configure(text=tr('保存标注') if self.batch_page and getattr(self.batch_page[0],'draft',False) else tr('更新本页') if self.batch_page is not None else tr('导出图片'))
             if name=='compare':selected=self.comparing()
             if name=='fixed':selected=selected and not self.comparing()
-            if name=='frame_color':
-                label=tr('颜色')
-                if self.valid():
-                    selected=self.regions[self.sel].color_override is not None
-                    label=('' if selected else tr('随书·'))+bookmode.COLORS[self.active_color()]
-                b.configure(text=label+' ▾')
-            if name in ('fine','frame_type'):
-                is_type=name=='frame_type'
-                label=tr('色块类型') if is_type else tr('恢复算法')
+            if name=='fine':
+                label=tr('恢复算法')
                 if self.valid():
                     region=self.regions[self.sel]
-                    key=region.block_type_override if is_type else region.surface_override
-                    selected=key is not None
-                    used=bookmode.TYPES[self.active_type()] if is_type else surfaces.OPTIONS[surfaces.requested(region,self.surface)]
-                    label=('' if selected else tr('随书·'))+used
+                    selected=algorithms.override(region,self.surface) is not None
+                    used=algorithms.choices()[algorithms.effective(region,self.surface)]
+                    label=used if selected else tr('跟随整本（{0}）',used)
                 b.configure(text=label+' ▾')
-            if name=='ink':
-                selected=self.valid() and bool(self.regions[self.sel].line_strength)
-                enabled&=self.valid() and self.mode!='original'
-                if enabled:
-                    r=self.regions[self.sel]
-                    enabled=bool(r.edge_strength and r.blend_strength)
-                    if self.regions in self.results:
-                        info=self.results[self.regions][1][self.sel]
-                        enabled&=info.get('algorithm')=='split' and not info.get('detail_skipped')
-                b.configure(text=(tr('线稿  开') if selected else tr('线稿  关')) if self.valid() else tr('线稿'))
-            if name=='ink' and not edge:enabled=selected=False
-            if name=='compare' and self.regions and all(r.color_page for r in self.regions):
-                enabled=selected=False
             bg,fg=BASE,INK
             if b.style=='delete':bg,fg='#46303a','#ffb5bd'
             if b.style=='accent' or selected:bg,fg=MINT,'#102a27'
@@ -1170,12 +1005,6 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             if not enabled:bg='#222d39'
             b.config(state='normal' if enabled else 'disabled',fg=fg,bg=bg)
         self.slider.configure(state='normal' if not self.busy and self.mode!='original' and self.valid() else 'disabled')
-        can_split=edge and not self.busy and self.mode!='original' and self.valid()
-        if can_split and self.regions in self.results:
-            can_split=self.results[self.regions][1][self.sel]['algorithm'] not in ('halftone','simple')
-        self.edge_slider.configure(state='normal' if can_split else 'disabled')
-        can_detail=can_split and self.regions[self.sel].edge_strength>0
-        self.detail_slider.configure(state='normal' if can_detail else 'disabled')
         self.canvas.config(cursor='watch' if self.busy else ('crosshair' if self.draw else 'arrow'))
 
     def rebuild(self):
@@ -1197,11 +1026,8 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             if r.vertices:origin=tr('独立双框') if r.independent else tr('多边形')
             suffix=tr('{0} 个顶点', f'{len(r.vertices)}') if r.vertices else f'{r.w:.0f} × {r.h:.0f}'
             if r.inner_vertices:origin,suffix=tr('双多边形'),tr('内 {0} · 外 {1}', f'{len(r.inner_vertices)}', f'{len(r.vertices)}')
-            tags=[]
-            if r.color_override is not None:tags.append(bookmode.COLORS[r.color_override])
-            if r.block_type_override:tags.append(bookmode.TYPES[r.block_type_override])
-            if r.surface_override:tags.append(surfaces.OPTIONS[r.surface_override])
-            extra='  ·  '+' / '.join(tags) if tags else ''
+            custom=algorithms.override(r,self.surface)
+            extra='  ·  '+algorithms.choices()[custom] if custom else ''
             self.list.insert('end',f'  {i+1:02d}    {origin}     {suffix}'+extra)
             self.list.itemconfig(i+1,fg=WARN if origin in (tr('优先复核'),tr('暗部补检'),tr('补检·复核')) else MINT)
         self.select_ui()
@@ -1223,63 +1049,26 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             self.readout.config(text=tr('请双击色块内部补框\n也可以按 N 手绘选区'))
             self.fine_hint.config(text=tr('按 A 自动选框，按 N 手绘'))
             self.alpha_text.config(text=tr('不透明度'))
-            self.edge_text.config(text=tr('分区恢复强度'))
-            self.edge_value.set(100)
-            self.detail_value.set(100)
-            self.detail_text.config(text=tr('精修强度'))
             return
         actual=None
         if self.regions in self.results and self.valid():
             actual=self.results[self.regions][1][self.sel]
-        self.edge_value.set(r.edge_strength)
-        self.detail_value.set(r.blend_strength)
-        self.detail_text.config(text=tr('精修 {0}%', f'{r.blend_strength}'))
-        self.edge_text.config(text=tr('分区恢复强度   {0}%', f'{r.edge_strength}'))
-        requested=surfaces.requested(r,self.surface)
-        if actual and actual.get('algorithm') in ('halftone','simple'):
-            self.edge_text.config(text=(tr('自动判断 · 网点') if requested=='auto' else tr('网点恢复 · 手动')) if actual['algorithm']=='halftone' else tr('大框分块反算'))
-            if actual.get('surface_used')=='adaptive':self.edge_text.config(text=tr('自适应网点恢复'))
-            if actual.get('surface_used')=='smart':self.edge_text.config(text=tr('网点优选 · 2.2'))
-            if actual.get('surface_used') in surfaces.LOCAL:self.edge_text.config(text=tr('网点 · 局部自适应'))
-        if actual and actual.get('algorithm')=='split':
-            hint=tr('已校正窄框的不透明度') if 'original_opacity' in actual else tr('平涂区域 · 内部反算与边缘插值')
-        elif actual and actual.get('algorithm')=='tone':hint=tr('使用等透明度反算')
-        elif requested=='flat':hint=tr('平涂恢复')
-        elif not r.fine:hint=tr('本框已关闭网点斜纹微调')
-        elif r.override is not None:hint=tr('手动不透明度下不做微调')
-        elif actual is None:hint=surfaces.OPTIONS[requested]
-        elif actual.get('fine_pixels',0):hint=tr('本框已微调，可关闭对比')
-        else:hint=tr('本框未触发微调，保留原结果')
-        if actual and actual.get('detail_skipped'):
-            hint=tr('参考底色不足或范围过大，沿用上版')
-        elif actual and actual.get('stroke_pixels'):
-            gaps=actual.get('matched_gaps',0)
-            hint=tr('线稿增强 · 衔接 {0} 处短缺口', f'{gaps}') if gaps else tr('线稿增强 · 校正笔画与边缘亮点')
-        elif r.blend_strength and actual and actual.get('blend_pixels'):
-            hint=tr('窄条 · 沿线稿方向去噪') if actual.get('line_guided') else tr('精修 · 平涂底色与边缘融合')
-        elif self.mode=='edit':
-            hint=tr('绿色虚线定位色块，黄线限制修复范围')
-        if actual and actual.get('adaptive_pixels') is not None:
-            label=tr('模型降噪') if actual.get('neural_pixels') else tr('自适应')
-            hint=tr('{0} · 边缘校正 {1} 像素', f'{label}', f"{actual.get('seam_pixels', 0)}")
-            if r.method=='v13':hint=tr('Decensor175 1.3 · 保留原修复流程')
-            elif actual.get('rim_pixels'):hint=tr('已校正重复暗边 · 请核对穿边笔画')
-            elif actual.get('phase_pixels'):hint=tr('网点 · 已按重复间距抑制噪点')
-            elif actual.get('signal_pixels'):hint=tr('保留清晰线稿与高频纹理')
-            if actual.get('profile_confidence',1)<.28:hint=tr('边缘依据较少，建议核对不透明度')
-        elif actual and actual.get('profile_skipped') and r.edge_strength and r.override is None:
-            hint=tr('未获得稳定边缘，沿用原有恢复')
-        if bookmode.requested(r,self.block_type)=='uniform':
-            hint=surfaces.OPTIONS[requested]+tr(' · 自动估计不透明度')
-            if actual and actual.get('period_px'):hint=tr('反算 · 网点周期 {0} px', f"{actual['period_px']}")
-            if r.override is not None:hint=tr('反算 · 手动不透明度')
-        if actual and actual.get('edge_clean_pixels'):
+        requested=algorithms.effective(r,self.surface)
+        hint=algorithms.choices()[requested]
+        if actual and actual['opacity_used']==0:hint=tr('不透明度为零，保留原图')
+        elif actual and requested==algorithms.FLAT and (actual.get('flat_smooth_pixels') or actual.get('flat_paper_pixels')):
+            hint=tr('底色 {0} px · 白底 {1} px',actual.get('flat_smooth_pixels',0),actual.get('flat_paper_pixels',0))
+        elif actual and actual.get('edge_clean_pixels'):
             hint=tr('边缘净化 · 已调整 {0} 个像素', f"{actual['edge_clean_pixels']}")
+        elif r.override is not None:hint=tr('反算 · 手动不透明度')
+        else:hint+=tr(' · 自动估计不透明度')
         if self.mode=='edit' and self.target=='inner':hint=tr('内框 · 双击加点，右键删点') if r.inner_vertices else tr('内框 · 双击绿线加点，拖角点缩放')
         elif self.mode=='edit' and self.target=='outer':hint=tr('外框 · 双击边线加点，右键删点')
-        if requested in surfaces.INVERSE:
+        if requested==algorithms.GRID:
             if actual is None:hint=tr('网点 · 局部自适应')
             elif actual['opacity_used']==0:hint=tr('不透明度为零，保留原图')
+            elif actual.get('phase_signed_windows'):
+                hint=tr('同相位边缘 · 提亮 {0} px · 压暗 {1} px',actual.get('phase_edge_up',0),actual.get('phase_edge_down',0))
             elif actual.get('line_pixels'):
                 hint=tr('单向线纹 · {0} px · 调整 {1} 像素', f"{actual['line_period_px']:.3f}",actual['line_pixels'])
             elif actual.get('dark_rim_pixels'):
@@ -1361,20 +1150,6 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
                     hint=tr('{0} px · 精细反算 {1} 条边', f"{actual['period_px']:.3f}", f"{actual['inverse_sides']}")
                 elif actual.get('tone_clip_pixels') or actual.get('tone_rim_pixels'):
                     hint=tr('{0} px · 标准边缘', f"{actual['period_px']:.3f}")
-        elif actual and requested=='smart':
-            if actual['opacity_used']==0:hint=tr('不透明度为零，保留原图')
-            elif actual.get('period_fallback'):hint=tr('网点证据不足，沿用平涂')
-            elif actual['surface_used']=='screen':hint=tr('实测 {0} px · 沿用 5.5', f"{actual['period_detected_px']:.3f}")
-            elif actual.get('screen_gain_pixels'):hint=tr('网点优选 · 振幅校正上限 +{0}%', f"{(actual['screen_gain'] - 1) * 100:.1f}")
-            else:hint=tr('网点优选 · 保留原振幅')
-        elif actual and requested=='adaptive':
-            if actual.get('period_fallback'):hint=tr('未检出稳定网点，沿用平涂')
-            elif actual['opacity_used']==0:hint=tr('不透明度为零，保留原图')
-            elif actual.get('screen_filtered_pixels'):hint=tr('自适应网点 · 周期 {0} px', f"{actual['period_px']:.2f}")
-            else:hint=tr('自适应网点 · 未额外降噪')
-        elif actual and actual.get('period_fallback'):hint=tr('网点周期不明确，使用默认 4 px')
-        elif actual and requested=='auto':
-            hint=tr('自动判断 · ')+(tr('网点恢复') if actual.get('period_px') else tr('平涂，局部纹理微调') if actual.get('phase_pixels') else tr('平涂恢复'))
         if actual and actual.get('algorithm')=='simple':hint=tr('超大框 · 分块反算，不增强网点')
         if r.color_page:
             hint=tr('彩色 · 自动估计墨色和透明度')
@@ -1398,8 +1173,6 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             p=actual['period_px']
             screen=tr('网点 {0} px', f'{p}') if p else tr('分块') if actual['algorithm']=='simple' else tr('平涂')
             if r.color_page:screen=tr('彩色 {0} px', f'{p:.3f}') if p else tr('彩色')
-            if actual.get('surface_used')=='adaptive':screen=tr('自适应 {0} px', f'{p:.2f}')
-            if actual.get('surface_used')=='smart':screen=tr('优选 {0} px', f'{p:.2f}')
             if actual.get('surface_used') in surfaces.INVERSE:
                 periods=actual.get('screen_local_periods',())
                 screen=tr('{0} 组网纹', f'{len(periods)}') if len(periods)>1 else tr('网点 {0} px', f'{p:.3f}') if p else tr('局部网点')
@@ -1508,18 +1281,19 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             return getattr(self.batch_page[0], 'pipeline', surfaces.CURRENT_FLOW)
         return surfaces.CURRENT_FLOW
 
+    def restore_options(self):
+        return dict(algorithm=self.algorithm,block_type=self.block_type,clean_strength=self.clean_strength,
+                    surface=self.surface,pipeline=self.active_pipeline())
+
     def begin_live(self):
         self.live_wait=None
         if self.mode!='edit' or self.busy or self.live_job or not self.regions or self.regions in self.results:return
         image,items=self.im,self.regions
-        choice=self.block_type
-        clean=self.clean_strength
-        surface=self.surface
-        pipeline=self.active_pipeline()
+        opts=self.restore_options()
         out=queue.SimpleQueue()
         self.live_job=out
         def compute():
-            try:out.put((repair.restore(image,items,block_type=choice,clean_strength=clean,surface=surface,pipeline=pipeline),None))
+            try:out.put((repair.restore(image,items,**opts),None))
             except Exception as exc:out.put((None,str(exc) or type(exc).__name__))
         def receive():
             try:render,problem=out.get_nowait()
@@ -1527,14 +1301,14 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
                 self.root.after(30,receive)
                 return
             self.live_job=None
-            if self.im is image and self.regions==items and self.mode=='edit' and self.block_type==choice and self.clean_strength==clean and self.surface==surface and self.active_pipeline()==pipeline:
+            if self.im is image and self.regions==items and self.mode=='edit' and self.restore_options()==opts:
                 if problem:
                     self.live_error=items
                     self.msg(tr('预览未完成。')+problem)
                 else:
                     self.live_error=None
                     self.remember(render)
-                    if not self.drag and not self.busy and self.slider_start is None and not self.tuning:
+                    if not self.drag and not self.busy and self.slider_start is None:
                         self.controls()
                         self.describe()
                 self.draw_right()
@@ -1563,8 +1337,7 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         if not self.dual() or not self.im:return
         result=self.results.get(self.regions)
         current=result[0] if result else self.last_result if self.regions else None
-        title,note,color=(self.type_label() if self.comparing() else tr('修复预览')),tr('已同步'),MINT
-        if self.comparing() and self.compare_kind=='unclean':title=tr('净化后 · {0}%', f'{self.clean_strength}')
+        title,note,color=tr('修复预览'),tr('已同步'),MINT
         if self.temp and self.mode=='edit':
             self.method_label.pack_forget()
             title,note,current,color=tr('原图'),tr('松开空格恢复预览'),self.im,INK
@@ -1630,8 +1403,7 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             return
         title,note,pic=tr('编辑框'),tr('N 手绘'),self.im
         if self.comparing():
-            title=tr('原图') if self.temp else self.compare_label(self.compare_kind)
-            pic=self.im if self.temp or self.baseline is None else self.baseline
+            title=tr('原图')
             note=tr('对比模式')
         elif self.mode=='original' or self.temp:
             title,note=tr('原图'),''
@@ -1923,7 +1695,7 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         return (self.regions,self.sel)
 
     def commit(self,new,index,keep_mode=False):
-        new=bookmode.bind_color(new,self.book_color)
+        new=algorithms.bind(new,self.surface,self.book_color)
         if self.busy or self.regions==new:return
         self.undo.append(self.snapshot())
         self.undo=self.undo[-80:]
@@ -1944,7 +1716,7 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             self.commit(self.regions[:i]+(r,)+self.regions[i+1:],i,keep_mode)
 
     def duplicate(self):
-        if (self.busy or not self.im or self.temp or self.drag or self.tuning
+        if (self.busy or not self.im or self.temp or self.drag
                 or self.slider_start is not None or self.mode=='original'):return
         if not self.valid():
             self.msg(tr('请先在编辑框视图点选目标，选中后边框会变为黄色。'))
@@ -1976,6 +1748,15 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         self.commit(self.regions[:i]+self.regions[i+1:],None)
         self.msg(tr('已删除 {0} 号框。Ctrl+Z 可恢复，原图没有改动。', f'{i + 1:02d}'))
 
+    def clear_page(self):
+        if (self.busy or not self.im or not self.regions or self.mode=='original'
+                or self.temp or self.drag or self.slider_start is not None):return
+        count=len(self.regions)
+        # Save an explicit zero-box page. Unaccepted suggestions stay in review.
+        self.commit((),None)
+        self.canvas.focus_set()
+        self.msg(tr('已清空本页 {0} 个框。Ctrl+Z 可全部恢复。',str(count)))
+
     def history(self,forward):
         stack=self.redo if forward else self.undo
         if not stack or self.busy:return
@@ -1999,58 +1780,10 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         if frames.usable(r,self.im.size):self.change_one(r)
         else:self.msg(tr('旋转后选区不在画面内，已保留原位置。'))
 
-    def toggle_ink(self):
-        if self.active_type()!='edge' or self.busy or not self.valid():return
-        r=self.regions[self.sel]
-        self.change_one(replace(r,line_strength=0 if r.line_strength else 100),True)
-
-    def toggle_fine(self):
-        if self.busy or not self.valid() or self.mode=='original':return
-        r=self.regions[self.sel]
-        self.change_one(replace(r,fine=not r.fine),True)
-        self.msg(tr('已关闭本框的斜纹微调。') if r.fine else tr('已允许本框自动检查斜纹。'))
-
     def opacity(self,value):
         if self.busy or not self.valid() or self.mode=='original':return
         self.change_one(replace(self.regions[self.sel],override=value),True)
         self.msg(tr('已恢复自动估算。') if value is None else tr('不透明度已调整。预览将自动更新。'))
-
-    def change_edge(self,value):
-        if self.valid() and not self.busy and self.mode!='original':
-            self.change_one(replace(self.regions[self.sel],edge_strength=max(0,min(100,int(value)))),True)
-
-    def slide_detail(self,e):
-        slider=self.detail_slider
-        if str(slider['state'])=='disabled' or not self.valid():return 'break'
-        self.tuning=e.type in (tk.EventType.ButtonPress,tk.EventType.Motion)
-        if e.type==tk.EventType.MouseWheel:
-            value=self.detail_value.get()+(1 if e.delta>0 else -1)
-        else:
-            low,high=slider.coords(0)[0],slider.coords(100)[0]
-            value=round((e.x-low)*100/max(1,high-low))
-        value=max(0,min(100,value))
-        self.detail_value.set(value)
-        self.detail_text.config(text=tr('精修 {0}%', f'{value}'))
-        if e.type in (tk.EventType.ButtonRelease,tk.EventType.MouseWheel):
-            self.change_one(replace(self.regions[self.sel],blend_strength=value),True)
-        return 'break'
-
-    def slide_edge(self,e):
-        if str(self.edge_slider['state'])=='disabled':return 'break'
-        self.tuning=e.type in (tk.EventType.ButtonPress,tk.EventType.Motion)
-        low=self.edge_slider.coords(0)[0]
-        high=self.edge_slider.coords(100)[0]
-        value=max(0,min(100,round((e.x-low)*100/max(1,high-low))))
-        self.edge_value.set(value)
-        self.edge_text.config(text=tr('分区恢复强度   {0}%', f'{value}'))
-        if e.type==tk.EventType.ButtonRelease:
-            self.change_edge(value)
-        return 'break'
-
-    def wheel_edge(self,e):
-        if str(self.edge_slider['state'])!='disabled':
-            self.change_edge(self.edge_value.get()+(1 if e.delta>0 else -1))
-        return 'break'
 
     def slider_begin(self,_):
         self.slider_start=self.snapshot() if not self.busy and self.valid() else None
@@ -2095,7 +1828,6 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         if k=='f1':
             self.show_help()
             return 'break'
-        if e.widget is self.typebar.clean_slider and k in ('left','right','up','down','home','end'):return
         if e.state&4:
             if k=='z':self.history(bool(e.state&1))
             elif k=='d':self.duplicate()
@@ -2193,41 +1925,13 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         self.results[self.regions]=result
         self.last_result=result[0]
 
-    def preview(self,compare=None,view=None,kind=None):
-        if self.regions and all(r.color_page for r in self.regions):compare=False
+    def preview(self,compare=None,view=None):
         if self.busy or not self.im:return
         pair=self.comparing() if compare is None else compare
         image,items=self.im,self.regions
-        kind=kind or self.compare_kind
-        choice=self.block_type
-        clean=self.clean_strength
-        surface=self.surface
-        pipeline=self.active_pipeline()
-        base_key=(choice,kind,items,clean,surface,pipeline)
-        cached=self.results.get(items)
-        old=self.baseline if base_key==self.baseline_key else None
-        def calculate():
-            result=cached if cached is not None else repair.restore(image,items,block_type=choice,clean_strength=clean,surface=surface,pipeline=pipeline)
-            reference=old
-            if pair and reference is None:
-                if kind=='unclean':
-                    reference=repair.restore(image,items,block_type=choice,clean_strength=0,surface=surface,pipeline=pipeline)[0]
-                elif kind in ('other','uniform'):
-                    # 每个框临时对调自己的实际类型，导出和撤销记录保持原样。
-                    alt=bookmode.opposite(choice) if kind=='other' else 'uniform'
-                    boxes=tuple(replace(r,block_type_override=bookmode.opposite(bookmode.requested(r,choice))
-                                if kind=='other' else None) for r in items)
-                    reference=repair.restore(image,boxes,block_type=alt,clean_strength=clean,surface=surface,pipeline=pipeline)[0]
-                elif kind=='adaptive':
-                    reference=repair.restore(image,tuple(replace(r,method=kind) for r in items),block_type=choice,clean_strength=clean,surface=surface,pipeline=pipeline)[0]
-                else:
-                    reference=repair.restore(image,items,block_type=choice,lines=False,classic=True,surface=surface,pipeline=pipeline)[0]
-            return result,reference
-        def done(pair_result):
-            rend,reference=pair_result
-            if pair:self.baseline_key,self.baseline=base_key,reference
+        opts=self.restore_options()
+        def done(rend):
             self.remember(rend)
-            self.compare_kind=kind
             self.compare=pair
             self.switch('fixed')
             if view is not None:
@@ -2235,20 +1939,17 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
                 self.zoom=zoom
                 self.origin=self.size()/2-self.zoom*np.asarray(center)
                 self.refresh()
-
             if not self.regions:self.msg(tr('尚未选框。编辑时双击色块或按 N 手绘。'))
             elif any(i.get('color_skip') for i in rend[1]):self.msg(tr('部分框缺少参照或选区过大，已保留原图。可选中框查看详情。'))
-            elif pair:
-                name=self.compare_label(kind)
-                self.msg(tr('左侧为{0}，右侧为当前结果。按住空格查看原图，左右键翻页。', f'{name}'))
+            elif pair:self.msg(tr('左侧显示原图，右侧显示修复结果。缩放和移动同步。'))
             elif any(i['algorithm']=='simple' for i in rend[1]):self.msg(tr('超大框使用分块反算。'))
-        if cached is not None and (not pair or old is not None):
-            done((cached,old))
+        if items in self.results:done(self.results[items])
         else:
-            self.work(tr('正在从原图修复 {0} 个区域…', f'{len(items)}'),calculate,done)
+            self.work(tr('正在从原图修复 {0} 个区域…', f'{len(items)}'),
+                      lambda:repair.restore(image,items,**opts),done)
 
     def auto_select(self):
-        if self.busy or not self.im or self.drag or self.slider_start is not None or self.tuning:return
+        if self.busy or not self.im or self.drag or self.slider_start is not None:return
         image,existing,scanner=self.im,self.regions,self.scanner
         self.switch('edit')
         def done(data):
@@ -2272,7 +1973,22 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             import color_restore
             self.work(tr('正在检测本页彩色色块…'),lambda:color_restore.scan(image,existing,scanner,sys.modules[__name__]),done)
         else:
-            self.work(tr('正在扫描当前页并贴合黑条边缘…'),lambda:scan_more(image,existing,scanner),done)
+            level=self.scan_level()
+            self.work(tr('正在扫描当前页并贴合黑条边缘…'),lambda:scan_more(image,existing,scanner,book_level=level),done)
+
+    def scan_level(self):
+        """Reuse the book calibration on a manual rescan of that book only."""
+        if self.batch_page:
+            job=self.batch_page[0]
+            if not getattr(job,'draft',False):
+                return getattr(job,'book_level',None)
+            window=job.window
+        else:
+            window=self.batch_window
+            if not window or not self.path or window.source!=self.path.parent or window.sid!=self.sid:
+                return None
+        value=window.scan_prefs.get('scan_level')
+        return value if type(value) is int and 20<=value<=175 else None
 
     def local_click(self,p):
         for i,r in enumerate(self.regions):
@@ -2441,7 +2157,7 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
                     try:
                         regions=previous_regions(previous_index_map[page.resolve()],sha,loaded[0].size)
                         loaded=(loaded[0],regions,())
-                        note+=tr('已沿用旧批次的 {0} 个选框。可直接切换色块类型，导出另存。', f'{len(regions)}')
+                        note+=tr('本页载入 {0} 个框，翻页将沿用旧批次标注。可更换算法后另存。', f'{len(regions)}')
                     except (OSError,ValueError,TypeError,KeyError) as exc:
                         note+=str(exc)+tr(' 已跳过旧选框。')
                 elif mark_dir:
@@ -2479,10 +2195,8 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             self.batch_page=(job,index) if batch else None
             self.im,self.regions,self.withheld=loaded
             self.results.clear()
-            self.baseline=self.baseline_key=None
             self.last_result=None
             self.live_error=None
-            self.tuning=False
             self.saved=self.regions
             explicit=bool(not batch and (self.mark_directory or page.resolve() in previous_index_map or tr('标注') in note))
             draft_note=self.connect_page(explicit)
@@ -2495,7 +2209,6 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
                 self.regions,self.withheld=surfaces.promote_page(self.regions,self.withheld)
                 self.saved=self.regions
             self.bind_book_color()
-            self.saved=bookmode.bind_color(self.saved,self.book_color)
             self.undo.clear()
             self.redo.clear()
             self.sel=None
@@ -2532,14 +2245,6 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
                     self.select_target('inner' if self.target=='inner' else 'outer')
                 elif not note:self.msg(tr('当前页没有这个编号的选框，已显示整页。'))
                 return
-            if self.compare_on_load:
-                self.compare_on_load=False
-                if self.regions and self.block_type=='edge':
-                    self.sel=0
-                    self.select_ui()
-                    self.fit(self.regions[0])
-                    self.preview(True,kind='unclean')
-                    return
             if page in self.sample_views and reused_page(self,page):
                 idx,center,zoom=self.sample_views[page]
                 self.sel=min(idx,len(self.regions)-1) if self.regions else None
@@ -2587,7 +2292,7 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
                 if clean:self.saved=self.regions
                 self.switch('edit')
                 self.fit()
-                self.msg(tr('本页载入 {0} 个框，翻页将沿用旧批次标注。可以切换类型，导出另存。', f'{len(regions)}'))
+                self.msg(tr('本页载入 {0} 个框，翻页将沿用旧批次标注。可更换算法后另存。', f'{len(regions)}'))
                 return
             if doc.get('source_sha256') and self.page_hash and doc['source_sha256']!=self.page_hash:
                 raise ValueError(tr('标注文件与原始图片不匹配。'))

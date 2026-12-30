@@ -1,4 +1,4 @@
-"""在分段反算未覆盖之处，用边界两侧的同相位观测估计局部暗带。"""
+"""在分段反算未覆盖之处，用两侧同相位观测校正明暗带和网点振幅。"""
 import cv2
 import numpy as np
 from local_screen import unit, _measure
@@ -319,6 +319,14 @@ def refine(prior,base,win,bar,keep,alpha,grid,limit,report,*,contour=None,local_
             fixed[coords]=0
     previous = cv2.dilate(fixed,np.ones((2*radius+1,)*2,'uint8'))>0
     out = base.copy()
+    # 先测内外两侧的有符号残差。旧暗边估计与新提亮取较强者，不能叠加或覆盖压暗。
+    if contour is not None and .12<alpha<.86:
+        from phase_response import correct
+        hits,up,down=correct(prior,out,contour,grid,active,limit,previous,
+                             report.get('edge_fit_px') if bar is not None else None,_model,alpha)
+        if hits:
+            report.update(phase_edge_pixels=up+down,phase_edge_windows=hits,
+                          phase_edge_down=down,phase_signed_windows=hits)
     if contour is None:
         fields = ((k,bar[3+k%2],None) for k in range(4) if bar[3+k%2]>=28.)
     else:
@@ -336,13 +344,16 @@ def refine(prior,base,win,bar,keep,alpha,grid,limit,report,*,contour=None,local_
             lift *= unit(alpha/.24)*unit((1.-alpha)/.12)
         if limit is not None:
             lift *= limit[y,x]
-        new = np.maximum(base[y,x],np.minimum(255.,prior[y,x]+lift))
-        changed = np.rint(new)!=np.rint(base[y,x])
+        first = out[y,x]==base[y,x]
+        new = np.maximum(out[y,x],np.minimum(255.,prior[y,x]+lift))
+        changed = (lift>0.) & (np.rint(new)!=np.rint(out[y,x]))
         if not changed.any():
             continue
         out[y[changed],x[changed]] = new[changed]
         if local_samples:
             report['segment_pixels'] -= int(np.count_nonzero(changed&(base[y,x]!=prior[y,x])))
-        report['phase_edge_pixels'] += int(changed.sum())
+        report['phase_edge_pixels'] += int(np.count_nonzero(changed & first))
         report['phase_edge_windows'] += hits
+    if contour is not None and report['phase_edge_pixels']:
+        report['phase_edge_up']=report['phase_edge_pixels']-report.get('phase_edge_down',0)
     return out

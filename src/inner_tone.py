@@ -165,7 +165,9 @@ def _write(src,gray,result,weights,r,region,fixed,cov):
 
 def _grid_tile(gray,r,ref,q,patch,alpha,step,report,grid,raw,box,sl,keep,
                dist,mask,normals,weights,modified,initial):
-    from finish_restore import edges, screen_edges, paper_edges, needs_tone_rim, tone_edges, balance_edges, dark_edges
+    from finish_restore import (available,edges,screen_edges,paper_edges,
+                                needs_tone_rim,tone_edges,remaining_edges)
+    flat=report.get('v2_algorithm')=='flat'
     if patch is None:
         y,x=np.ogrid[box]
         u,v=r.axes()
@@ -192,13 +194,23 @@ def _grid_tile(gray,r,ref,q,patch,alpha,step,report,grid,raw,box,sl,keep,
     audit.record('polygon' if modified else 'inverse',fixed)
     active=np.any((cov[keep]>0)&(abs(dist[keep])<3.))
     # 若边恰好贴着分块线，邻块可能只有参照像素，也必须参与整边测光。
-    if active or (initial is not None and np.any(abs(dist[keep])<6.2)):
+    if flat or active or (initial is not None and np.any(abs(dist[keep])<6.2)):
         valid=tuple(slice(max(0,-s.start),min(n-s.start,s.stop-s.start)) for s,n in zip(box,gray.shape))
         polygon=tuple((x-box[1].start,y-box[0].start) for x,y in q)
         write=np.zeros(raw.shape,'f')
         write[keep]=(cov[keep]>weights[sl])&poly.raster(r.outline(),sl)
         from rim_geometry import Contour
         contour=Contour(raw.shape,valid,None,grid,polygon,dist)
+        if active and report.get('v2_algorithm'):
+            from adaptive_border import analyze_contour
+            fixed=analyze_contour(raw,fixed,cov,contour,alpha,report,
+                                  edge_hint=report.get('edge_hint'),grid=grid,write=write)
+            write=available(contour,write)>0
+        if flat:
+            if write.any():
+                from flat_restore import refine
+                fixed=refine(raw,fixed,cov,dist,alpha,report,write)
+            return fixed[keep],cov[keep]
         reference=fixed
         if active:
             fixed=edges(raw,reference,cov,None,valid,alpha,grid,report,
@@ -213,8 +225,7 @@ def _grid_tile(gray,r,ref,q,patch,alpha,step,report,grid,raw,box,sl,keep,
             if grid is not None or needs_tone_rim(report):
                 if grid is None:
                     fixed=tone_edges(reference,fixed,cov,contour,report,write)
-                fixed=balance_edges(reference,fixed,cov,contour,grid,report,write)
-                fixed=dark_edges(raw,reference,fixed,cov,contour,grid,report,write)
+                fixed=remaining_edges(raw,reference,fixed,cov,contour,grid,report,write)
     return fixed[keep],cov[keep]
 
 
@@ -227,8 +238,8 @@ def commit(src,gray,result,weights,r,patch,alpha,step,report,cleanup=0,grid=None
     q=simplified(r.inner_vertices) if modified else ref
     if modified:report.update(inner_points=len(r.inner_vertices),inner_polygon=True,contour_pixels=0)
     import surfaces
-    use_rim=(alpha>0 and report.get('surface_requested')==surfaces.GRID
-             and report.get('block_type_used')=='uniform')
+    use_rim=alpha>0 and (report.get('v2_algorithm') in ('flat',surfaces.GRID) or (
+             report.get('surface_requested')==surfaces.GRID and report.get('block_type_used')=='uniform'))
     if use_rim and modified:
         # 凹角可能有两条等距法线。统一计算方向和首点，编辑器中的原始顶点保持原样。
         q=tuple((float(x),float(y)) for x,y in q)
@@ -237,7 +248,7 @@ def commit(src,gray,result,weights,r,patch,alpha,step,report,cleanup=0,grid=None
         first=min(range(len(q)),key=lambda i:tuple(q[i]))
         q=q[first:]+q[:first]
     initial=None
-    if use_rim and modified and grid is not None and .12<alpha<.86:
+    if use_rim and modified and report.get('v2_algorithm')!='flat' and grid is not None and .12<alpha<.86:
         from edge_bands import Polygon
         initial=Polygon(q,alpha,grid)
     for sl,keep,raw,box in tiles(gray,q,ref):

@@ -2,10 +2,10 @@
 import ui_locale
 
 GROUPS = {
-    'rgb_measure': ('rgb_palette','rgb_meter','rgb_coverage','rgb_grid','rgb_calibrate'),
+    'rgb_measure': ('rgb_palette','rgb_meter','rgb_gradient','rgb_coverage','rgb_grid','rgb_calibrate'),
     'rgb_decode': ('rgb_response','rgb_direct','rgb_tone','rgb_small'),
     'rgb_correct': ('rgb_local','rgb_chroma'),
-    'rgb_edges': ('rgb_partial','rgb_join','rgb_screen','rgb_detail'),
+    'rgb_edges': ('rgb_align','rgb_ink_edge','rgb_partial','rgb_join','rgb_screen','rgb_detail'),
 }
 OWNER = {key:group for group,keys in GROUPS.items() for key in keys}
 
@@ -25,7 +25,7 @@ RULES = {
         ('修正剩余色差，保留局部明暗变化。','Correct remaining color differences while retaining shading.','濃淡を保ちながら残った色ずれを補正します。')),
     'rgb_edges': (
         ('彩色边缘','Color edges','カラー境界'),
-        ('全彩分通道反算生效。','Channel-based recovery is active.','色成分別の復元が有効な場合。'),
+        ('直接反算有可靠渐变参照，或已采用分通道反算。','Direct recovery has validated gradients or channel recovery is active.','直接逆算で勾配が確認された場合、または色成分別に復元した場合。'),
         ('区分普通柔边和亮暗带，再按需保留网纹。','Distinguish soft edges from halos and retain screened detail where present.','通常のぼけと明暗の帯を区別し、必要に応じて網点を保ちます。')),
     'rgb_palette': (
         ('纸色与墨色','Paper and ink','紙色とインク'),
@@ -35,6 +35,18 @@ RULES = {
         ('内外测光','Opacity samples','内外の測光'),
         ('选框大小有效且不透明度非零。','Valid box with nonzero opacity.','枠の大きさが有効で不透明度がゼロでない場合。'),
         ('按边分段配对内外样本。常规采样不足时检查小框，手动值优先。','Pair inner and outer strips. Try small-box samples if needed. Manual opacity takes priority.','各辺の内外を対にして測光し、不足時は小枠を調べます。手動値を優先します。')),
+    'rgb_gradient': (
+        ('渐变测色','Gradient samples','勾配測定'),
+        ('常规测光有效，且可直接比较 RGB。','Standard samples support comparing RGB values.','通常の測光が有効で RGB 値を比較できる場合。'),
+        ('将内外渐变外推到同一位置。交错分组验证透光率和墨色，误差更小时采用。','Project both gradients to the same position. Use the estimated transmission and tint only when they reduce error on held-out segments.','内外の勾配を同じ位置に外挿します。別の区間で誤差が減った場合のみ透過率と色を採用します。')),
+    'rgb_align': (
+        ('渐变边缘校准','Gradient edge fit','勾配による境界補正'),
+        ('至少两条边支持同一颜色模型。','At least two sides support the same color model.','複数の辺で同じ色モデルが確認された場合。'),
+        ('逐边复核位置和柔边宽度。只在独立样本误差降低时用原图重新反算。','Check position and blur per side. Decode from the source again only where independent samples confirm a better fit.','各辺の位置とぼけ幅を検証し、別のサンプルで改善が確認できた辺のみ原画像から再計算します。')),
+    'rgb_ink_edge': (
+        ('单色边缘校色','Local ink chroma','単色境界の色差補正'),
+        ('单色印刷使用直接反算，且有常规测光样本。','Direct single-ink recovery with standard samples.','通常の測光値で単色印刷を直接逆算した場合。'),
+        ('用独立的边缘样本确认色度模糊范围。只校正色差，保留亮度细节。','Verify chroma blur on independent edge samples. Correct only color differences and preserve luma detail.','別の境界サンプルで色差のぼけ幅を確認し、輝度の細部を維持して色差のみ補正します。')),
     'rgb_coverage': (
         ('覆盖率拟合','Mask coverage','被覆率の推定'),
         ('已确定不透明度。','Opacity is known.','不透明度が確定した場合。'),
@@ -90,6 +102,11 @@ RULES = {
 }
 
 NOTES = {
+    'rgb_segments': ('验证通过 {0}/{1} 段','Validated {0}/{1} segments','検証済み {0}/{1} 区間'),
+    'rgb_adopt': ('采用渐变测光','Gradient fit selected','勾配測定を採用'),
+    'rgb_retained': ('保留原测光','Kept initial estimate','元の測光を維持'),
+    'rgb_refined': ('重新校准 {0} 边','Refined {0} sides','{0} 辺を再補正'),
+    'rgb_soft_ink': ('色度模糊 {0} px','Chroma blur {0} px','色差ぼけ {0} px'),
     'rgb_stages': ('彩色模块','Color stages','カラー処理'),
     'rgb_ref': ('可用参考 {0} 组','{0} reference pairs','参照 {0} 組'),
     'rgb_split': ('增益 Y / R−Y / B−Y  {0}','Gain Y / R−Y / B−Y  {0}','ゲイン Y / R−Y / B−Y  {0}'),
@@ -149,6 +166,13 @@ def details(t,name,state,word):
         if f.get('manual'):items.append(word('manual'))
     if name=='rgb_coverage' and r.get('color_fits'):
         items.append(label('rgb_edge_count',len(r['color_fits'])))
+    if name in ('rgb_gradient','rgb_measure') and 'color_gradient_samples' in r:
+        items.append(label('rgb_segments',r.get('color_gradient_valid',0),r['color_gradient_samples']))
+        items.append(label('rgb_adopt' if r.get('color_gradient_fit') else 'rgb_retained'))
+    if name in ('rgb_align','rgb_edges') and 'rgb_align' in t.history:
+        items.append(label('rgb_refined',len(r.get('color_gradient_sides',()))))
+    if name in ('rgb_ink_edge','rgb_edges') and 'color_chroma_sigma' in r:
+        items.append(label('rgb_soft_ink',r['color_chroma_sigma']))
     if name in ('rgb_grid','rgb_screen','rgb_edges') and 'rgb_grid' in t.history:
         items.append(word('period',f"{r['period_px']:.3f}") if r['period_px'] else word('no_period'))
     if name in ('rgb_calibrate','rgb_response','rgb_decode') and 'rgb_calibrate' in t.history:

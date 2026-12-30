@@ -44,6 +44,7 @@ training/dataset/
 *.npz
 !/src/ranker.npz
 !/src/review.npz
+!/src/context.npz
 !/src/strokes.npz
 !/src/residual.npz
 !/src/texture.npz

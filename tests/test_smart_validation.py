@@ -22,7 +22,8 @@ def storage():
         prev.create(root,'prev',settings={'surface':'adaptive'})
         hashes=(digest(old.path),digest(prev.path))
         current=bookstore.Catalog()
-        assert current.path==Path(root)/'EroMangaDecensor'/'library.sqlite3'
+        assert current.path==Path(root)/'EroMangaDecensor'/'library-v2.sqlite3'
+        assert not current.path.with_name('library.sqlite3').exists()
         assert current.latest(root)['settings']['surface']=='adaptive'
         current.create(root,'smart',settings={'surface':'smart'})
         assert bookstore.Catalog().latest(root)['settings']['surface']=='smart'

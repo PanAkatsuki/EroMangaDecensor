@@ -15,10 +15,11 @@ GROUPS=(
         ('Ctrl + Shift + S',tr('导出当前页或更新批次')),
     )),
     (tr('选框与预览'),(
-        (tr('黑白 / 彩色'),tr('整本默认，本框菜单可单独指定')),
+        (tr('恢复算法'),tr('整本默认，本框菜单可单独指定')),
         (tr('双击色块'),tr('局部补框，双击边线加点')),
         ('N / A',tr('手绘双框 / 当前页自动选框')),
         ('Ctrl + D',tr('复制选中的框及其设置')),
+        (tr('清空本页'),tr('保留待定框，Ctrl+Z 恢复本页选框')),
         ('G / I / O',tr('整体、内框、外框')),
         ('Ctrl + Z / Y',tr('撤销或重做')),
         (tr('像素诊断'),tr('选框后查看各步改动，单击像素查看记录')),
@@ -84,7 +85,7 @@ def show(parent,font):
     win.withdraw()
     win.transient(parent)
     win.title(tr('使用帮助  ·  ')+product.TITLE)
-    win.configure(bg='#10161d',padx=20,pady=18)
+    win.configure(bg='#10161d',padx=20,pady=12)
     win.resizable(False,False)
     top=tk.Frame(win,bg=win['bg'])
     top.pack(fill='x')
@@ -99,19 +100,20 @@ def show(parent,font):
     tk.Button(top,text=tr('GPL-3.0-only · 许可与声明'),name='license',command=lambda:show_license(win,font),
               font=(font,-13),bg='#19232e',fg='#79e4ce',cursor='hand2',relief='flat').pack(side='right')
     body=tk.Frame(win,bg=win['bg'])
-    body.pack(fill='x',pady=15)
+    body.pack(fill='x',pady=10)
     for i,(heading,items) in enumerate(GROUPS):
         box=tk.Frame(body,bg='#19232e',padx=12,pady=10)
         box.grid(row=0,column=i,padx=(10 if i else 0,0),sticky='nsew')
         label(box,heading,15,'#79e4ce',True).grid(row=0,column=0,columnspan=2,sticky='w',pady=(0,7))
         for j,(key,action) in enumerate(items,1):
-            label(box,key,13,'#9acafe',True).grid(row=j,column=0,sticky='w',pady=4,padx=(0,10))
+            label(box,key,13,'#9acafe',True).grid(row=j,column=0,sticky='w',pady=2,padx=(0,10))
             label(box,action,13).grid(row=j,column=1,sticky='w')
-    label(win,tr('顶部设置整本默认值。选框后可在右侧分别指定色块类型和恢复算法。'),13,'#c6d3df').pack(anchor='w')
+    label(win,tr('在顶部选择平涂、网点或彩色。右侧可为单个框指定算法，边缘自动判断。'),13,'#c6d3df').pack(anchor='w')
+    label(win,tr('批量自动标注跳过已保存和已导入的页面，包括零框页。按 A 可补检当前页。'),13,'#c6d3df').pack(anchor='w')
     label(win,tr('标注自动保存在本机。单页导出会新建结果文件夹，原图保持不变。'),13,'#c6d3df').pack(anchor='w')
     label(win,tr('复核已有批次时，更新本页会备份上次结果。'),13,'#c6d3df').pack(anchor='w')
     bottom=tk.Frame(win,bg=win['bg'])
-    bottom.pack(fill='x',pady=(13,0))
+    bottom.pack(fill='x',pady=(7,0))
     label(bottom,tr('输出格式    PNG   /   无损 WebP'),13,'#8ea7ba').pack(side='left')
     close=tk.Button(bottom,text=tr('返回编辑'),command=win.destroy,bg='#79e4ce',fg='#102a27',bd=0,
                     activebackground='#bbf4e7',font=(font,-14,'bold'),padx=19,pady=6,cursor='hand2')

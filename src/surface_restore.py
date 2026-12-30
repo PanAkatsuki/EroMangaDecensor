@@ -17,7 +17,7 @@ def screen(frame, block, active, fits):
         fixed=fixed.copy()
         fixed[pos]=prior
     before_filter=fixed
-    if frame.uniform:audit.record('inverse',fixed)
+    if frame.uniform and not frame.v2:audit.record('inverse',fixed)
     lite=requested in surfaces.LITE
     if grid is not None and lite:
         fixed=audit.apply('ink',screen_balance.ink_only,fixed,active,grid,report)

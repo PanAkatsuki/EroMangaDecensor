@@ -2,6 +2,7 @@
 from ui_locale import tr
 import app_info as product
 import surfaces
+import algorithms
 from pathlib import Path, PurePosixPath
 from contextlib import contextmanager
 from collections import Counter
@@ -305,7 +306,7 @@ class Batch:
         if source.is_relative_to(root):raise ValueError(tr('输出必须与原图目录分开。'))
         pages=[{'name':s,'output':out,'status':'pending','note':'','count':None}
                for s,out in zip(names,planned(names,fmt))]
-        doc={'format':FORMAT,'output_layout':'en-v1','pipeline':surfaces.CURRENT_FLOW,'version':product.TITLE,'output_format':fmt,'recovery_method':method,'book_color':book_color,'block_type':block_type,'scanner':scanner,'surface':surface,'clean_strength':clean_strength,'created':stamp(),'source':str(source),
+        doc={'format':FORMAT,'plan':algorithms.default(surface,book_color),'output_layout':'en-v1','pipeline':surfaces.CURRENT_FLOW,'version':product.TITLE,'output_format':fmt,'recovery_method':method,'book_color':book_color,'block_type':block_type,'scanner':scanner,'surface':surface,'clean_strength':clean_strength,'created':stamp(),'source':str(source),
              'auto_detect':auto_detect,'recursive':bool(recursive),'pages':pages,'revision':0}
         root.mkdir(parents=True,exist_ok=True)
         for folder in (CLEAN,PREVIEW,DATA):(root/folder).mkdir()

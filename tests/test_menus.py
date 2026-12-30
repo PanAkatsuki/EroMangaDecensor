@@ -5,6 +5,7 @@ import os,time
 import tkinter as tk
 import numpy as np
 import clean_beta as api
+import algorithms
 import traceback,tempfile
 from test_surface import example
 import batch_window
@@ -46,45 +47,48 @@ def run(base):
         ed.commit((r,),0)
         wait()
         assert 'method' not in ed.buttons
-        assert ed.method_label['text']==tr('平涂 · 反算')
+        assert ed.method_label['text']==tr('平涂')
         def set_mode(bar,key):
             button=bar.surface_buttons[key]
             assert button.winfo_ismapped() and str(button['state'])=='normal'
             button.invoke()
             wait()
             assert button['bg']==api.MINT
-        assert [b['text'].strip() for b in ed.typebar.choices.values()]==[tr('无边缘'),tr('有边缘')]
-        assert [b['text'] for b in ed.typebar.surface_buttons.values()]==[tr('平涂'),tr('网点')]
-        for kind in ('uniform','edge'):
-            ed.typebar.choices[kind].invoke()
-            wait()
-            for mode in ('adaptive_paper','flat'):
-                set_mode(ed.typebar,mode)
-                assert ed.block_type==kind and ed.surface==mode and report()['surface_requested']==mode
+        assert list(ed.typebar.surface_buttons)==list(algorithms.KEYS)
+        assert not hasattr(ed.typebar,'color_buttons') and not hasattr(ed.typebar,'choices')
+        assert not {'frame_type','frame_color','ink'} & ed.buttons.keys()
+        assert [b['text'] for b in ed.typebar.surface_buttons.values()]==[tr('平涂'),tr('网点'),tr('彩色')]
+        for mode in ('adaptive_paper','flat','color','flat'):
+            set_mode(ed.typebar,mode)
+            assert ed.algorithm==mode and (report()['algorithm']=='color')==(mode=='color')
+            if mode!='color':
+                assert report()['surface_requested']==mode
                 assert report()['surface_used']=='flat' and report()['period_fallback']==(mode=='adaptive_paper')
                 assert tr('平涂') in ed.method_label['text']
-        for idx,mode in [(3,'adaptive_paper'),(2,'flat'),(1,None)]:
+        for idx,mode in [(3,'adaptive_paper'),(4,'color'),(2,'flat'),(1,None)]:
             pick(ed.buttons['fine'],idx)
-            assert ed.regions[0].surface_override==mode and report()['surface_requested']==(mode or 'flat')
-            assert ed.buttons['fine'].choice_popup.index('end')==3
+            assert algorithms.override(ed.regions[0],ed.surface)==mode
+            if mode=='color':
+                assert report()['algorithm']=='color'
+            else:
+                assert report()['surface_requested']==(mode or 'flat')
+            assert ed.buttons['fine'].choice_popup.index('end')==4
             if mode=='adaptive_paper':assert tr('平涂') in ed.fine_hint['text']
         assert len(ed.buttons['fine'].winfo_children())==1
         ed.buttons['fixed'].invoke()
         wait()
         set_mode(ed.typebar,'adaptive_paper')
         assert ed.mode=='fixed' and report()['period_fallback']
-        ed.typebar.choices['uniform'].invoke()
+        ed.buttons['compare'].invoke()
         wait()
-        assert ed.mode=='fixed' and tr('平涂') in ed.titles[0]['text']
-        ed.preview(True,kind='other')
-        wait()
-        set_mode(ed.typebar,'flat')
-        assert ed.comparing() and ed.baseline and ed.method_label['text']==tr('平涂 · 反算')
-        ed.typebar.choices['edge'].invoke()
-        wait()
-        assert ed.comparing() and ed.method_label['text']==tr('平涂 · 分区')
-        print('single and compare in-place OK',flush=True)
+        assert ed.comparing() and ed.titles[0]['text']==tr('原图')
+        for mode in ('flat','color','adaptive_paper','flat'):
+            set_mode(ed.typebar,mode)
+            assert ed.comparing() and ed.algorithm==mode
+            assert (report()['algorithm']=='color')==(mode=='color')
+            assert ed.titles[0]['text']==tr('原图')
         ed.switch('edit')
+        wait()
         def show(w):
             w.top.attributes('-alpha',0.)
             w.top.geometry('860x590+12+12')
@@ -98,16 +102,16 @@ def run(base):
             assert not hasattr(w,'method_box')
             assert w.sid==ed.sid and w.top.grab_current()==w.top
             for active in [True,False]:
-                w.typebar.color_buttons[active].invoke()
+                set_mode(w.typebar,'color' if active else 'flat')
                 wait()
                 assert w.book_color==ed.book_color==active
                 assert ed.catalog.latest(src)['settings']['book_color']==active
-                assert all(b.winfo_ismapped() for b in w.typebar.color_buttons.values())
+                assert all(b.winfo_ismapped() for b in w.typebar.surface_buttons.values())
             for mode in ('adaptive_paper','flat','adaptive_paper'):
                 set_mode(w.typebar,mode)
                 assert w.surface==mode==ed.surface and w.top.grab_current()==w.top
                 assert ed.catalog.latest(src)['settings']['surface']==mode
-                for widget in (*w.typebar.surface_buttons.values(),w.typebar.clean_slider):
+                for widget in w.typebar.surface_buttons.values():
                     assert widget.winfo_width()+1>=widget.winfo_reqwidth()
             w.tree.selection_set('0')
             w.edit()
@@ -119,29 +123,30 @@ def run(base):
             assert w.surface==ed.surface=='adaptive_paper'
             assert ed.batch_page[0].surface=='adaptive_paper'
             for active in [True,False]:
-                ed.typebar.color_buttons[active].invoke()
+                set_mode(ed.typebar,'color' if active else 'adaptive_paper')
                 wait()
                 assert w.book_color==ed.book_color==ed.batch_page[0].book_color==active
                 assert ed.catalog.latest(src)['settings']['book_color']==active
                 assert (report()['algorithm']=='color')==active
+            ed.sel=0
+            ed.select_ui()
+            pick(ed.buttons['fine'],2)
             saved=ed.regions
-            for kind in ('uniform','edge'):
-                ed.typebar.choices[kind].invoke()
-                wait()
-                assert ed.block_type==ed.batch_page[0].block_type==w.block_type==kind
-                assert ed.catalog.latest(src)['settings']['block_type']==kind
-                assert ed.regions==saved
-                assert tr('平涂') in ed.method_label['text'] and report()['period_fallback']
+            for mode in ('color','adaptive_paper','flat'):
+                set_mode(ed.typebar,mode)
+                assert w.algorithm==ed.algorithm==mode
+                assert ed.catalog.latest(src)['settings']['plan']==mode
+                assert algorithms.effective(ed.regions[0],ed.surface)=='flat'
+                assert report()['surface_requested']=='flat'
+            assert ed.regions==saved
             ed.batch()
             wait()
-            w.typebar.choices['uniform'].invoke()
-            wait()
-            assert ed.block_type==w.block_type==ed.batch_page[0].block_type=='uniform'
-            assert '降噪' not in ed.method_label['text']
-            print('book type two-way sync OK',flush=True)
-            w.typebar.sync('uniform',False,True,80,surface='flat')
+            set_mode(w.typebar,'color')
+            assert ed.algorithm==w.algorithm=='color' and ed.batch_page[0].book_color
+            assert algorithms.effective(ed.regions[0],ed.surface)=='flat'
+            print('book algorithm two-way sync OK',flush=True)
+            w.typebar.sync('flat',locked=True)
             assert all(str(b['state'])=='disabled' for b in w.typebar.surface_buttons.values())
-            assert all(b['state']=='disabled' for b in w.typebar.choices.values())
             assert not errors
             print('deferred menu commands, labels, preview, list, draft, repeat and per-frame OK',flush=True)
     finally:
@@ -173,18 +178,19 @@ def compare(base):
         assert ed.surface=='flat'
         ed.typebar.surface_buttons['adaptive_paper'].invoke()
         wait()
-        assert ed.surface=='adaptive_paper' and ed.method_label['text'] ==tr('网点 · 精简同相位')
+        info=ed.results[ed.regions][1][0]
+        assert ed.algorithm==algorithms.GRID and info['surface_requested']==algorithms.GRID
+        assert ed.method_label['text']==api.preview_label('auto',report=info)
         assert '3.44' in ed.readout['text']
         from types import SimpleNamespace
-        labels=[ed.compare_menu.entrycget(i,'label') for i in range(ed.compare_menu.index('end')+1)]
-        assert tr('两种色块类型对比') in labels
-        assert all(not any(t in s for t in ('历史算法','5.5','2.1','v1.','原版','反算对比 ·')) for s in labels)
+        assert not hasattr(ed,'compare_menu')
+        assert ed.buttons['compare']['text']==tr('对比')
         cache=ed.results[ed.regions]
         for key in ('F4','F5','F6','F7','F8'):
             ed.key(SimpleNamespace(keysym=key,state=0,widget=ed.canvas))
             wait()
             assert ed.mode=='edit' and ed.results[ed.regions] is cache
-        new=api.repair.restore(im,[r],surface='adaptive_paper',block_type='uniform')[0]
+        new=api.repair.restore(im,[r],surface='adaptive_paper',block_type='uniform',algorithm=algorithms.GRID)[0]
         assert np.array_equal(ed.results[ed.regions][0],new)
         assert ed.regions==(r,) and ed.surface=='adaptive_paper'
         ed.choose_region_surface('flat')
@@ -196,7 +202,7 @@ def compare(base):
         assert np.array_equal(ed.results[ed.regions][0],new)
         ed.choose_region_surface(None)
         wait()
-        ed.compare_menu.invoke(tr('两种色块类型对比'))
+        ed.buttons['compare'].invoke()
         wait()
         assert ed.comparing()
         assert np.array_equal(ed.results[ed.regions][0],new)

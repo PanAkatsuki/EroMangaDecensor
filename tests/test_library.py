@@ -84,20 +84,20 @@ def run(base):
         for name in ('recent','manage','marks','run','close','pick','load'):
             b=w.buttons[name]
             assert b.winfo_ismapped() and b.winfo_reqwidth()<=b.winfo_width()+1,(name,b.winfo_reqwidth(),b.winfo_width())
-        w.choose_type('edge')
-        assert w.surface=='flat'
+        assert w.algorithm=='flat' and not hasattr(w,'choose_type')
         w.choose_surface('screen')
         wait()
         assert w.typebar.surface_buttons['adaptive_paper'].winfo_ismapped()
-        for child in (*w.typebar.surface_buttons.values(),w.typebar.clean_slider):
+        for child in w.typebar.surface_buttons.values():
             print('toolbar',child.winfo_width(),child.winfo_reqwidth(),flush=True)
             assert child.winfo_width()+1>=child.winfo_reqwidth()
-        w.typebar.clean_slider.set(46)
-        w.typebar.apply_clean()
+        w.typebar.surface_buttons['color'].invoke()
         wait()
-        assert w.clean_strength==46 and w.typebar.clean_slider.winfo_ismapped()
+        assert w.algorithm=='color' and w.book_color and ed.catalog.latest(source)['settings']['book_color']
+        w.typebar.surface_buttons['adaptive_paper'].invoke()
+        wait()
         choose(0)
-        assert ed.clean_strength==46 and ed.block_type=='edge'
+        assert ed.algorithm==w.algorithm=='adaptive_paper' and not ed.book_color
         assert ed.surface=='adaptive_paper'
         ed.select_ui()
         ed.sel=0
@@ -112,12 +112,13 @@ def run(base):
         wait()
         assert ed.surface==ed.batch_page[0].surface==w.surface=='adaptive_paper'
         assert ed.catalog.latest(source)['settings']['surface']=='adaptive_paper'
-        ed.typebar.clean_slider.set(63)
-        ed.typebar.apply_clean()
-        wait()
-        assert w.clean_strength==ed.clean_strength==ed.batch_page[0].clean_strength==63
-        assert ed.catalog.latest(source)['settings']['clean_strength']==63
-        print('book and draft clean level sync OK',flush=True)
+        for key in ('color','adaptive_paper'):
+            ed.typebar.surface_buttons[key].invoke()
+            wait()
+            assert w.algorithm==ed.algorithm==key
+            assert w.book_color==ed.book_color==ed.batch_page[0].book_color
+            assert ed.catalog.latest(source)['settings']['plan']==key
+        print('book and draft algorithm sync OK',flush=True)
         assert ed.regions==(r,) and not ed.dirty
         ed.commit((poly,),0)
         wait()
@@ -151,7 +152,7 @@ def run(base):
         wait()
         session=ed.catalog.latest(source)
         assert session['boxes']==2
-        w.choose_type('edge')
+        w.choose_surface('flat')
         assert not hasattr(w,'choose_scanner') and not hasattr(w.typebar,'scanner')
         w.parallel.current(1)
         with patch.object(api,'detect_page',wraps=detect) as called:
@@ -166,7 +167,7 @@ def run(base):
         assert not w.inputs and not w.annotating and w.sid!=auto_id
         w.use_source('local',ed.catalog.list(source)[2])
         wait()
-        assert w.block_type=='edge' and w.scanner=='modern'
+        assert w.algorithm=='flat' and w.scanner=='modern'
         assert w.sid==session['id']
         choose(1)
         assert ed.regions==(poly,)

@@ -7,7 +7,7 @@ import os
 from unittest.mock import patch
 
 import clean_beta
-import edge_pipeline
+import v2_steps
 import edge_steps
 import pixel_inspector as ui
 import ui_locale
@@ -84,10 +84,21 @@ def numeric():
     assert ext.count('edge_extend')
     im,rs=mixed()
     check(im,rs,3,'uniform','flat')
-    for index in (0,1):
-        try:pixel_trace.inspect(im,rs,index,block_type='uniform',surface='flat')
-        except ValueError:continue
-        raise AssertionError('Flat box accepted')
+    opts=dict(algorithm='flat',block_type='uniform',surface='flat')
+    expected,reports=repair.restore(im,rs,**opts)
+    for index in range(4):
+        t=pixel_trace.inspect(im,rs,index,**opts)
+        assert t.flat==(index<2) and not t.edged
+        assert t.groups==(v2_steps.FLAT if t.flat else v2_steps.GRID)
+        assert t.report==reports[index] and t.report['edge_hint']==rs[index].block_type_override
+        assert np.array_equal(t.image,np.asarray(expected)[t.region])
+        assert 'border' in t.history and 'edge_mix' not in t.history
+        assert t.count('inverse') and t.count('final')
+        if t.flat:
+            assert 'flat_smooth' in t.history and 'flat_paper' in t.history
+            assert 'detect' not in t.history and 'phase' not in t.history
+            assert np.array_equal(pixel_trace.inspect(im,rs,index,block_type='uniform',
+                                  surface='flat').image,t.image)
     assert pixel_trace.current.get() is None
 
 
@@ -118,17 +129,17 @@ def gui():
         window.win.geometry('810x550')
         wait(lambda:window.trace is not None)
         window.set_filter('all')
-        assert window.rows==list(edge_pipeline.GROUPS)
-        window.choose_row(SimpleNamespace(y=window.row_y['edge_recovery']+12))
-        assert 'edge_transition' in window.rows and 'balance_rim' not in window.rows
-        window.pick('edge_mix')
-        assert window.trace.count('edge_mix') and window.comparison
+        assert window.rows==list(v2_steps.GRID)
+        window.choose_row(SimpleNamespace(y=window.row_y['rim']+12))
+        assert 'border' in window.rows and 'balance_rim' in window.rows
+        window.pick('edge_inverse')
+        assert window.trace.count('edge_inverse') and window.comparison
         window.set_view('weights')
         assert window.image
         t=window.trace
-        y,x=divmod(int(t.layers['edge_mix'].indices[0]),t.shape[1])
+        y,x=divmod(int(t.layers['edge_inverse'].indices[0]),t.shape[1])
         window.describe((x,y))
-        assert h.word('edge_mix') in window.history.get('1.0','end')
+        assert h.word('edge_inverse') in window.history.get('1.0','end')
         window.set_layout('timeline')
         assert window.rows[:len(t.history)]==t.history
         window.step(-1)
@@ -136,12 +147,19 @@ def gui():
         assert not window.trace.edged and 'balance_rim' in window.rows and 'edge_mix' not in window.rows
         window.step(1)
         wait(lambda:window.trace is not None and window.trace.index==3)
-        assert window.trace.edged and 'edge_mix' in window.rows
+        assert window.trace.report['edge_hint']=='edge' and 'border' in window.rows
+        assert 'edge_mix' not in window.rows and window.trace.groups==v2_steps.GRID
         window.step(-1)
         wait(lambda:window.trace is not None and window.trace.index==2)
         window.step(-1)
-        wait(lambda:window.trace is None and window.status==h.word('empty'))
-        assert not ui.supported(ed)
+        wait(lambda:window.trace is not None and window.trace.index==1)
+        assert ui.supported(ed) and window.trace.flat and 'flat_smooth' in window.rows
+        assert 'phase' not in window.rows and window.trace.groups==v2_steps.FLAT
+        window.pick('inverse')
+        assert window.image and window.comparison
+        window.step(-1)
+        wait(lambda:window.trace is not None and window.trace.index==0)
+        assert window.trace.flat and window.trace.report['edge_hint'] is None
         window.close()
         assert not errors
     finally:

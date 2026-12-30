@@ -6,7 +6,7 @@ import tkinter as tk
 import numpy as np
 from PIL import Image, ImageTk
 
-import bookmode
+import algorithms
 import pixel_trace
 import surfaces
 from ui_locale import tr
@@ -25,9 +25,7 @@ HEAT = ((16,30,49),(24,214,197),(255,194,77))
 def supported(ed):
     if not ed.im or not ed.valid():
         return False
-    r=ed.regions[ed.sel]
-    return r.color_page or (bookmode.requested(r,ed.block_type) in ('edge','uniform')
-            and surfaces.requested(r,ed.surface)==surfaces.GRID)
+    return True
 
 
 def show(ed,font):
@@ -302,7 +300,7 @@ class Inspector:
                     self.paint()
                 else:
                     self.apply(result)
-        if self.job is None and self.ready and not (e.busy or e.drag or e.tuning or e.slider_start is not None):
+        if self.job is None and self.ready and not (e.busy or e.drag or e.slider_start is not None):
             self.ready=False
             task=(self.queue,key,e.im)
             self.job=threading.Thread(target=self.run,args=task,daemon=True)
@@ -314,7 +312,8 @@ class Inspector:
         _,regions,index,mode,clean,surface,pipeline=key
         try:
             result=pixel_trace.inspect(image,regions,index,block_type=mode,clean_strength=clean,
-                                       surface=surface,pipeline=pipeline)
+                                       surface=surface,pipeline=pipeline,
+                                       algorithm=algorithms.default(surface,regions[index].book_color))
         except Exception as exc:
             result=str(exc) or type(exc).__name__
         out.put((key,result))
@@ -327,10 +326,11 @@ class Inspector:
         periods=report.get('screen_local_periods') or ([report['period_px']] if report.get('period_px') else [])
         period=' / '.join(f'{p:.3f}' for p in periods)+' px' if periods else word('no_period')
         alpha=tr('不透明度 {0}',f"{report['opacity_used']:.1%}")
-        kind=tr('彩色') if trace.color else tr('有边缘' if trace.edged else '无边缘')
-        self.layouts['stage_view'].config(text=word('rgb_stages' if trace.color else 'stage_view'))
-        self.meta.config(text=f"{kind}    ·    {period}    ·    {alpha}    ·    "+
-                         word('total',f"{trace.count('final'):,}"))
+        kind=tr('彩色') if trace.color else tr('平涂') if trace.flat else tr('网点')
+        if trace.flat:period=''
+        self.layouts['stage_view'].config(text=word('rgb_stages' if trace.color else 'flat_stages' if trace.flat else 'stage_view'))
+        self.meta.config(text='    ·    '.join(filter(None,(kind,period,alpha,
+                         word('total',f"{trace.count('final'):,}")))))
         changed=[m for m in trace.history if trace.count(m)>0]
         self.count.config(text=word('track',len(trace.history),len(changed)))
         prefer=('edge_transition','edge_profile','split_band','phase','edge_mix') if trace.edged else ('secondary','verify','phase')

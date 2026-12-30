@@ -196,7 +196,7 @@ def exports(base, exe):
             meta = data['detections'][0]
             assert meta['surface_requested']==('flat' if i==3 else 'adaptive_paper')
             page, regs = job.open_page(api,i)
-            expected, info = repair.restore(page,regs,surface=job.surface,block_type=job.block_type)
+            expected, info = repair.restore(page,regs,surface=job.surface,block_type=job.block_type,algorithm=job.surface)
             assert meta['period_px']==info[0]['period_px']
             if i in (0,2):
                 assert abs(meta['period_px']-3.44)<.01 and meta['screen_filtered_pixels']>0

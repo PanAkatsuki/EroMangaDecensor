@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 NAME='EroMangaDecensor'
-VERSION='v1.1'
+VERSION='v2.0'
 TITLE=f'{NAME} {VERSION}'
 FILE_STEM=f'{NAME}-{VERSION}'
 

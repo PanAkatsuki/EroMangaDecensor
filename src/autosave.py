@@ -74,6 +74,9 @@ class AutoSave:
                     if doc.get('source_sha256')!=self.page_hash:
                         self.badge(tr('原图有变化'),'#ffbf72')
                         return tr('原图已变化，已跳过之前保存的草稿。')
+                    legacy_surface=session['settings'].get('surface',self.surface)
+                    if 'surface' not in doc and legacy_surface in surfaces.OPTIONS:
+                        doc=dict(doc,surface=legacy_surface)
                     regs,held=annotations.decode(sys.modules[self.__class__.__module__],doc,self.im,self.page_hash)
                     if not job and doc.get('input_kind')=='import':
                         from dataclasses import replace
@@ -103,7 +106,7 @@ class AutoSave:
         if not self.page_hash:return True
         try:
             current=sys.modules[self.__class__.__module__]
-            doc=annotations.snapshot(current,self.im,self.regions,self.withheld,self.page_hash)
+            doc=annotations.snapshot(current,self.im,self.regions,self.withheld,self.page_hash,surface=self.surface)
             job,i=self.batch_page if self.batch_page else (None,None)
             draft=bool(job and getattr(job,'draft',False))
             if self.draft_name is None:
@@ -122,7 +125,7 @@ class AutoSave:
                 if latest:
                     self.sid=latest['id']
                 else:
-                    prefs=dict(block_type=self.block_type,book_color=self.book_color,scanner=self.scanner,clean_strength=self.clean_strength,surface=self.surface,fmt=self.output_format.get(),method=self.default_method)
+                    prefs=dict(plan=self.algorithm,block_type=self.block_type,book_color=self.book_color,scanner=self.scanner,clean_strength=self.clean_strength,surface=self.surface,fmt=self.output_format.get(),method=self.default_method)
                     self.sid=self.catalog.create(self.draft_folder,tr('复核草稿') if job else tr('单页编辑'),
                         cursor=self.draft_name,settings=prefs,scope=self.draft_scope)
             self.sheet_version=self.catalog.save(self.sid,self.draft_name,doc,self.sheet_version)
@@ -180,6 +183,6 @@ class AutoSave:
         try:
             session=self.catalog.latest(self.draft_folder)
             if not session or session['id']!=self.sid:return
-            prefs=dict(session['settings'],block_type=self.block_type,book_color=self.book_color,scanner=self.scanner,clean_strength=self.clean_strength,surface=self.surface,method=self.default_method,fmt=self.output_format.get())
+            prefs=dict(session['settings'],plan=self.algorithm,block_type=self.block_type,book_color=self.book_color,scanner=self.scanner,clean_strength=self.clean_strength,surface=self.surface,method=self.default_method,fmt=self.output_format.get())
             self.catalog.touch(self.sid,self.draft_name,prefs)
         except Exception as exc:self.msg(tr('标注偏好未保存。')+str(exc))

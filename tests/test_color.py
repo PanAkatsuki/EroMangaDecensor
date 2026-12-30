@@ -83,9 +83,9 @@ def ui(folder):
         wait()
         assert not ed.book_color and not ed.regions
         book=(ed.block_type,ed.surface)
-        buttons=ed.typebar.color_buttons
+        buttons=ed.typebar.surface_buttons
         assert all(b.winfo_ismapped() for b in buttons.values())
-        buttons[True].invoke()
+        buttons['color'].invoke()
         wait()
         assert ed.book_color and not ed.regions
         ed.auto_select()
@@ -95,7 +95,7 @@ def ui(folder):
         assert ed.results[ed.regions][1][0]['algorithm']=='color'
         def menu(index):
             from unittest.mock import patch
-            b=ed.buttons['frame_color']
+            b=ed.buttons['fine']
             assert b.winfo_ismapped() and b['state']=='normal'
             with patch.object(tk.Menu,'tk_popup',lambda m,*args:root.after_idle(lambda:m.invoke(index))):
                 b.invoke()
@@ -107,10 +107,10 @@ def ui(folder):
         assert ed.regions[0].color_override is False and not ed.active_color()
         ed.sel=1
         ed.select_ui()
-        menu(3)
+        menu(4)
         assert ed.regions[1].color_override is True and ed.active_color()
         assert [r.color_page for r in ed.regions]==[False,True,True]
-        buttons[False].invoke()
+        buttons['flat'].invoke()
         wait()
         assert [r.color_page for r in ed.regions]==[False,True,False]
         assert [i['algorithm']=='color' for i in ed.results[ed.regions][1]]==[False,True,False]
@@ -124,17 +124,16 @@ def ui(folder):
         assert ed.regions[1].color_override is None
         ed.history(False)
         wait()
-        buttons[True].invoke()
+        buttons['color'].invoke()
         wait()
         ed.sel=2
         ed.select_ui()
-        ed.choose_type('edge')
-        wait()
+        assert ed.algorithm=='color' and ed.active_color()
         root.geometry('880x580')
         wait()
-        for b in (*buttons.values(),*(ed.buttons[n] for n in ('frame_color','fine','frame_type'))):
+        assert not {'frame_color','frame_type'} & ed.buttons.keys()
+        for b in (*buttons.values(),ed.buttons['fine']):
             assert b.winfo_ismapped() and b.winfo_width()+1>=b.winfo_reqwidth(),(b['text'],b.winfo_width(),b.winfo_reqwidth())
-        ed.choose_type(book[0])
         orig=ed.regions
         assert ed.flush_draft(force=True)
         ed.load(folder/'b.png')
@@ -142,13 +141,13 @@ def ui(folder):
         assert ed.book_color and (ed.block_type,ed.surface)==book
         ed.commit((app.Region(110,77,31,9),),0)
         assert ed.regions[0].color_page and ed.regions[0].color_override is None
-        buttons[False].invoke()
+        buttons['flat'].invoke()
         wait()
         ed.load(folder/'a.png')
         wait()
         assert not ed.book_color and [r.color_override for r in ed.regions]==[False,True,None]
         assert [r.color_page for r in ed.regions]==[False,True,False]
-        buttons[True].invoke()
+        buttons['color'].invoke()
         wait()
         assert ed.regions==orig
         other=folder/'other'

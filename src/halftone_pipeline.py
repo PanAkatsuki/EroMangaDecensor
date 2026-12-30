@@ -141,7 +141,7 @@ class BoxPlan:
             trace.reasons['peer_meter']=self.reading.reason
 
 
-def analyze_page(gray,regions,kinds,surface):
+def analyze_page(gray,regions,kinds,surface,*,by_algorithm=False):
     """Freeze local readings and grid evidence before any box writes to the page."""
     import inner_tone
     import surfaces
@@ -181,13 +181,16 @@ def analyze_page(gray,regions,kinds,surface):
         measurements.append((seed,n,step))
         settings.append((requested,fallback,grid,diagnostics))
     patterns.confirm(settings,measurements)
+    # A manually selected flat patch must not influence the exposure of a
+    # halftone box, even on a mixed page. Color uses its own palette.
+    groups=[setting[0] for setting in settings] if by_algorithm else kinds
     plans=[]
     for i,((seed,n,step),setting) in enumerate(zip(measurements,settings)):
         if kinds[i]=='color':
             plans.append(None)
             continue
         independent=kinds[i]=='uniform' and setting[0]==surfaces.GRID
-        reading=meter(i,regions,kinds,measurements,independent=independent)
+        reading=meter(i,regions,groups,measurements,independent=independent)
         plans.append(BoxPlan(seed,n,step,setting,reading,setting[2] is None and i in patterns.weak))
     return plans,patterns
 

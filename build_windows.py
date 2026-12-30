@@ -13,6 +13,7 @@ if __name__=='__main__':
         *[arg for file in ('LICENSE','ThirdPartyNotices.txt','OpenCV-LICENSE.txt','OpenCV-LICENSE-3RD-PARTY.txt')
           for arg in ('--add-data',str(here/file)+';.')],
         '--paths',str(source),'--add-data',str(source/'strokes.npz')+';.','--add-data',str(source/'app.ico')+';.',
+        '--add-data',str(source/'context.npz')+';.',
         '--add-data',str(source/'texture.npz')+';.','--add-data',str(source/'residual.npz')+';.','--add-data',str(source/'ranker.npz')+';.','--add-data',str(source/'review.npz')+';.','--icon',str(source/'app.ico'),'--version-file',str(version_file),
         '--exclude-module','pytest','--exclude-module','matplotlib','--exclude-module','IPython',
         '--exclude-module','scipy','--exclude-module','pandas',str(source/'EroMangaDecensor.py')],cwd=here,check=True)

@@ -49,6 +49,8 @@ class Frame:
     gap_updates: list = field(default_factory=list)
     rim_contour: object = None
     verified_grid: object = None
+    v2: bool = False
+    edge_hint: str | None = None
 
     @property
     def balanced(self):
@@ -100,6 +102,16 @@ def process(frame):
     audit.patch(frame.region,frame.keep)
     audit.facts(references=len(frame.phase_references))
     block = block_restore.solve(frame)
+    if frame.v2:
+        if block.opacity<=0:
+            audit.record('inverse',block.pixels)
+            return block
+        frame.modified=inner_tone.changed(frame.box)
+        if frame.mode==surfaces.DEFAULT:
+            if not frame.modified:
+                import flat_restore
+                block.pixels=flat_restore.apply(frame,block)
+            return block
     if block.opacity <= 0 or (frame.grid is None and frame.mode not in surfaces.LOCAL):
         if frame.uniform:audit.record('inverse',block.pixels)
         return block
@@ -137,6 +149,11 @@ def _finish_interior(frame,block,pixels,active,fits):
             import phase_match
             block.pixels = audit.apply('verify',phase_match.refine,frame,pixels,block.pixels,active,block.opacity)
     # A stronger interior blend must not change rim, white or contrast estimates.
+    if frame.v2 and (frame.interior_updates or frame.gap_updates):
+        from texture_commit import commit
+        block.pixels=commit(frame,pixels,block.pixels)
+        audit.record('phase_commit',block.pixels)
+        return
     if frame.interior_updates:
         out = block.pixels.copy()
         for pos,extra in frame.interior_updates:

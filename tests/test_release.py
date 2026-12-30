@@ -19,6 +19,7 @@ import app_info as product
 import clean_beta as api
 import clean_batch as batch
 import annotations
+import algorithms
 import bookmode
 import page_export
 import repair
@@ -44,6 +45,13 @@ def results(im,items,kind='uniform',mode='flat'):
 
 def assert_types(reports):
     assert [m['block_type_used'] for m in reports]==['uniform','edge','uniform','edge']
+    assert [m['surface_requested'] for m in reports]==['flat','flat',surfaces.GRID,surfaces.GRID]
+
+
+def assert_auto(reports):
+    assert [m['block_type_used'] for m in reports]==['auto']*4
+    assert [m['edge_hint'] for m in reports]==[None,'edge',None,'edge']
+    assert [m['v2_algorithm'] for m in reports]==['flat','flat',surfaces.GRID,surfaces.GRID]
     assert [m['surface_requested'] for m in reports]==['flat','flat',surfaces.GRID,surfaces.GRID]
 
 
@@ -126,47 +134,47 @@ def gui(base,src,items):
         assert product.TITLE in root.title()
         ed.commit(tuple(replace(r,block_type_override=None,surface_override=None) for r in items),1)
         wait()
-        menu('frame_type',3)
-        assert ed.active_type()=='edge' and ed.edge_panel.winfo_ismapped() and ed.block_type=='uniform'
-        assert ed.typebar.clean_slider.winfo_ismapped() and ed.buttons['ink'].winfo_ismapped()
-        for w in (ed.buttons['frame_type'],ed.buttons['fine'],ed.buttons['export'],ed.typebar.clean_slider,ed.list):
+        assert [*ed.typebar.surface_buttons]==list(algorithms.KEYS)
+        assert not {'frame_color','frame_type','ink'} & ed.buttons.keys()
+        for w in (ed.buttons['fine'],ed.buttons['export'],*ed.typebar.surface_buttons.values(),ed.list):
             assert w.winfo_ismapped() and w.winfo_height()>12,(w,w.winfo_geometry())
+        menu('fine',4)
+        assert ed.active_color() and ed.algorithm=='flat'
         ed.history(False)
         wait()
-        assert ed.active_type()=='uniform' and not ed.edge_panel.winfo_ismapped()
+        assert not ed.active_color() and algorithms.override(ed.regions[1],ed.surface) is None
         ed.history(True)
         wait()
-        assert ed.active_type()=='edge'
+        assert ed.active_color()
         ed.sel=2
         ed.select_ui()
         menu('fine',3)
         ed.sel=3
         ed.select_ui()
         menu('fine',3)
-        menu('frame_type',3)
-        assert ed.regions==items
-        assert_types(ed.results[items][1])
-        ed.preview(True,kind='other')
+        fixed=ed.regions
+        assert [algorithms.override(r,ed.surface) for r in fixed]==[None,'color',surfaces.GRID,surfaces.GRID]
+        assert [m['algorithm']=='color' for m in ed.results[fixed][1]]==[False,True,False,False]
+        expected,_=repair.restore(ed.im,fixed,algorithm='flat',block_type='uniform',surface='flat')
+        ed.buttons['compare'].invoke()
         wait()
-        other=tuple(replace(r,block_type_override=bookmode.opposite(bookmode.requested(r,'uniform'))) for r in items)
-        assert np.array_equal(ed.baseline,results(ed.im,other)[0])
-        assert not np.array_equal(ed.baseline,ed.results[items][0])
+        assert ed.comparing() and ed.titles[0]['text']==tr('原图')
+        assert np.array_equal(ed.results[fixed][0],expected)
+        assert not np.array_equal(np.asarray(ed.im.convert('RGB')),expected)
         ed.switch('edit')
-        menu('frame_type',1)
-        assert ed.regions[3].surface_override==surfaces.GRID and ed.active_type()=='uniform'
-        menu('frame_type',3)
         menu('fine',1)
-        assert ed.active_type()=='edge' and ed.regions[3].surface_override is None
-        menu('fine',3)
-        ed.choose_type('edge')
+        assert algorithms.override(ed.regions[3],ed.surface) is None
+        ed.choose_surface('color')
         wait()
+        assert [r.color_page for r in ed.regions]==[True,True,False,True]
+        menu('fine',3)
         ed.sel=0
         ed.select_ui()
-        menu('frame_type',2)
         menu('fine',2)
         ed.choose_surface(surfaces.GRID)
         wait()
-        assert ed.active_type()=='uniform' and not ed.edge_panel.winfo_ismapped()
+        assert not ed.active_color() and ed.algorithm==surfaces.GRID
+        assert [algorithms.effective(r,ed.surface) for r in ed.regions]==['flat','color',surfaces.GRID,surfaces.GRID]
         assert ed.results[ed.regions][1][0]['surface_requested']=='flat'
         before=ed.regions
         ed.turn_page(1)
@@ -176,8 +184,8 @@ def gui(base,src,items):
         assert ed.regions==before
         ed.sel=None
         ed.select_ui()
-        assert ed.method_label['text']==tr('混合色块')
-        print(f'{product.VERSION} F1, 880x580, two independent menus, undo, redo, book defaults, comparison and draft reload OK',flush=True)
+        assert ed.method_label['text']==tr('多种恢复方式')
+        print(f'{product.VERSION} F1, 880x580, three algorithms, mixed overrides, undo, redo, book defaults, comparison and draft reload OK',flush=True)
     finally:ed.close()
 
 
@@ -210,9 +218,10 @@ def atomic(base,src,im,items):
     assert list(dest.iterdir())==[unrelated] and unrelated.read_text()=='keep'
     save()
     check=json.loads((dest/'detections.json').read_text('utf8'))
-    assert_types(check['detections'])
+    assert check['plan']=='flat'
+    assert_auto(check['detections'])
     assert check['version']==product.TITLE and check['source_sha256']==sha
-    assert api.decode_marks(check,im.size)==items
+    assert api.decode_marks(check,im.size)==algorithms.bind(items,'flat',False)
     before={p:batch.digest(p) for p in dest.iterdir()}
     try:save()
     except FileExistsError:pass
@@ -230,14 +239,14 @@ def exported(base,folder,im,items,exe=None):
     assert job.pages[1]['status']=='pending'
     job=batch.Batch.load(job.root)
     job.run(api,workers=2)
-    expected=results(im,items)[0]
+    expected=repair.restore(im,items,algorithm='flat',block_type='uniform',surface='flat')[0]
     def verify(j):
         for index,page in enumerate(j.pages):
             assert page['status'] in batch.DONE,page
             paths=j.paths(index)
             doc=json.loads(paths['detections.json'].read_text('utf8'))
-            assert_types(doc['detections'])
-            assert api.decode_marks(doc,im.size)==items and doc['version']==product.TITLE
+            assert_auto(doc['detections'])
+            assert api.decode_marks(doc,im.size)==algorithms.bind(items,'flat',False) and doc['version']==product.TITLE
             with Image.open(paths['clean.'+j.fmt]) as pic:assert np.array_equal(pic.convert('RGB'),expected)
     verify(job)
     job.manual(api,0,im,items)
@@ -252,7 +261,7 @@ def exported(base,folder,im,items,exe=None):
         single=base/'single'
         launch(folder/'1.png','--marks',job.paths(0)['detections.json'],'--format','png','-o',single)
         with Image.open(single/'clean.png') as pic:assert np.array_equal(pic,expected)
-        assert_types(json.loads((single/'detections.json').read_text('utf8'))['detections'])
+        assert_auto(json.loads((single/'detections.json').read_text('utf8'))['detections'])
         print('Windows EXE mixed WebP batch and PNG single-page pixels OK',flush=True)
 
 

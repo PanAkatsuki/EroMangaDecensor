@@ -358,7 +358,7 @@ def reject_grid(primary):
     return primary[keep]
 
 
-def classify(gray, primary, weaker, auxiliary=(), colorful=False, book_level=None):
+def classify(gray, primary, weaker, auxiliary=(), colorful=False, book_level=None, alternates=None):
     """按证据分流。先核对主检测，随后补充独立候选，待定框不参与修复。"""
     anchors = primary
     if len(primary) >= 6:
@@ -387,6 +387,9 @@ def classify(gray, primary, weaker, auxiliary=(), colorful=False, book_level=Non
         x = describe(gray, rows[i:i+192], ceiling)
         values.append(evaluate(x, trees))
     scores = np.concatenate(values)
+    if alternates is not None:
+        from bar_context import reserve
+        alternates.append(reserve(rows, scores))
     accepted, uncertain = [], []
     source = rows[:, 6].astype(int)
     cutoff = thresholds(gray, rows, scores, ceiling, book_level, colorful)

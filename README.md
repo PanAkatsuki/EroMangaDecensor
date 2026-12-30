@@ -2,11 +2,11 @@
 
 English · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
-**v1.1 · Windows x64 · Offline · [GPL-3.0-only](LICENSE)**
+**v2.0 · [Download for Windows x64](https://github.com/PanAkatsuki/EroMangaDecensor/releases/download/v2.0/EroMangaDecensor-v2.0-Windows-x64.zip) · Offline · [GPL-3.0-only](LICENSE)**
 
 EroMangaDecensor is a desktop editor for reducing translucent bars on manga pages. Detect regions across a book, check the outlines against a live preview, then export the pages as PNG or lossless WebP.
 
-> **v1.1 focuses on black-and-white screentone manga.** Select **B&W** and **Halftone** for regularly spaced dots. The editor measures the dot pattern around each selection and uses matching points to recover texture where the signal is reliable. **Flat** is available for smooth shading. Improving flat-shaded manga is the next development priority.
+**Choose one algorithm per book or box.** A fresh installation starts with **Flat**. For example, set a screentone book to **Halftone** and override just the boxes on a painted cover with **Color**.
 
 ## Before-and-after samples
 
@@ -18,26 +18,36 @@ Open `EroMangaDecensor_Sample` to compare the screentone patterns and edges befo
 
 ## Try one page
 
-1. From [**Releases → v1.1**](https://github.com/PanAkatsuki/EroMangaDecensor/releases/tag/v1.1), download `EroMangaDecensor-v1.1-Windows-x64.zip`. Extract the folder and run `EroMangaDecensor-v1.1.exe`. Python and all five model files are included.
+1. Extract `EroMangaDecensor-v2.0-Windows-x64.zip` and run `EroMangaDecensor-v2.0.exe`. Python and all six models are included. See [**Releases**](https://github.com/PanAkatsuki/EroMangaDecensor/releases) for published builds.
 2. Press **Ctrl+O** to open an image. Choose the settings below. On a new installation the interface starts in English. The language menu offers English, Simplified Chinese and Japanese.
 3. Press **A** to detect regions. Double-click a missed bar or press **N** to draw one. Fit the inner outline to the bar and use the outer outline to limit the repair area.
 4. Hold **Space** to see the original. Check thin strokes, highlights and the edges of the bar at full size. Press **Ctrl+Shift+S** to export. **F1** shows shortcuts and license notices.
 
 Select a box and press **Ctrl+D** or click **Duplicate**. Drag the selected copy into place. It keeps both outlines and manual settings. Automatic opacity is measured again at the new position. **Ctrl+Z** undoes the last edit.
 
-| What you see | Start with |
-| --- | --- |
-| A regular dot pattern under or beside a bar | **B&W → Halftone** |
-| A bar with even opacity | **Uniform** |
-| A bar with a distinctly darker rim | **Bordered** |
-| Solid fills or smooth gradients without dots | **Flat** |
-| Color artwork or a page printed in a colored ink | **Color**. Check the preview for tint shifts. |
+| Page content | Algorithm | What to check |
+| --- | --- | --- |
+| Smooth gray fills and gradients | **Flat** | Faint lines, shadows and light backgrounds |
+| Regular dots or screen lines | **Halftone** | Dot spacing and contrast across each edge |
+| Full color or colored ink such as purple or orange | **Color** | Local hue, highlights and gradients |
 
-Palette, bar type and restoration mode are separate settings. Set book defaults first, then override any of them beside **Box** for an individual selection. Automatic detection can miss bars or select artwork, so review each page before a full export.
+Set **Book** first. In the **Box** menu, keep the book setting or select a specific algorithm. An explicit choice stays with that box when the default changes. Flat and Halftone check for extra darkening along individual segments of the inner contour. No separate border switch is needed. Inspect the detections before exporting, as artwork may be selected or a bar missed.
+
+### Check automatic boxes
+
+On monochrome pages, the detector checks the edges, ends and surrounding strokes of a possible bar. It rechecks weaker candidates and looks for clothing patterns and sound effects that resemble bars. Review the results before exporting. Double-clicking a missed bar still uses the manual picker.
+
+**Clear all** next to **Pixel inspector** removes the active boxes on the current page. Pending suggestions stay available. **Ctrl+Z** restores the boxes in one step. After the empty page is saved, **Detect all** skips it. Press **A** to scan it again.
+
+### Open earlier work
+
+Open the original page and choose **Import marks** for a compatible annotation file. Check the matched page and outlines. Color boxes use Color. Monochrome boxes keep their Flat or Halftone choice. Older edge settings can inform the new automatic measurements. The restored pixels can differ from earlier versions. Export to a new folder to compare them.
 
 ## Process a book
 
-Press **Ctrl+L** and choose the folder of original pages. **Detect all** saves draft annotations without exporting images. Double-click a page to review it. Pending candidates stay out of the result until accepted. Select **Restore & export** when the drafts are ready.
+Press **Ctrl+L** and choose the folder of original pages. **Detect all** scans only pages without saved or imported marks. It saves drafts without exporting images. Double-click a page to review it. Pending candidates stay out of the result until accepted. Select **Restore & export** when the drafts are ready.
+
+Reopening or importing a page keeps its boxes. To try automatic detection with a separate library, run `Try-AutoSelect.cmd` in the extracted Windows folder. The script uses the same detector and keeps its own drafts between sessions. Start the EXE directly to return to your usual library.
 
 | Output | What to keep |
 | --- | --- |
@@ -50,18 +60,17 @@ Keep the original pages and the entire output folder to resume or revise a batch
 
 ## Inspect a repair
 
-Select a color or B&W halftone box and open **Pixel inspector**. Color boxes show four stages covering measurement, recovery, local color correction and edges. B&W halftones show seven stages. Expand a stage to see its conditions, drag the divider to compare results or click a pixel to see its RGB history. Measurements alone do not change pixels. If no reliable dot grid is found, local edge checks can still run.
+Select a box and open **Pixel inspector**. Expand a stage to see its conditions, use the divider to compare both sides and click a pixel for its history. Measurements can run without changing any pixels. Check the final result at 100% zoom.
 
-In **Color edges**, compare **Halo correction** with **Crossing detail**. The second step restores lost contrast in lines that cross the mask. Check thin strokes and high-contrast transitions at 100% zoom.
-
-- [Uniform halftones](docs/Halftone.md) explains the 45 steps, including phase filtering, paper checks and local dark rim detection.
-- [Bordered halftones](docs/Bordered.md) describes the 33 steps for a bar with a darker rim.
+- **Flat** works best with smooth tones. Inspect smooth areas and lines crossing the outline.
+- **Halftone** measures the local pattern. Compare dots along and across the edge. A weak grid can skip texture recovery while local edge checks still run. See [Halftone processing](docs/Halftone.md) and [Automatic edge measurement](docs/Bordered.md).
+- **Color** checks hue and luminance separately. Look at **Gradient samples** and **Color edges** to check which sides supported the fit. The editor can check local chroma blur on a single-ink page and recover detail in lines crossing a halo.
 
 ## Limits and local data
 
 Use material you have permission to process. The editor estimates what remains visible through a translucent bar. A fully opaque bar destroys information that this process cannot recover. Compression, overlapping lines and inaccurate outlines can leave artifacts. Color and flat-shaded pages may need more manual review.
 
-Processing runs locally. On Windows, preferences and the annotation library live in `%LOCALAPPDATA%\EroMangaDecensor`. On first use the application can copy a compatible MangaDecensor library, preferring Preview 1.0.37. It leaves the earlier library intact. Batch records can contain local paths. Keep them private.
+Processing runs locally. Windows stores preferences under `%LOCALAPPDATA%\EroMangaDecensor`. The v2 annotation library is `%LOCALAPPDATA%\EroMangaDecensor\library-v2.sqlite3`. On first use, v2 looks for the v1 `library.sqlite3` in the same directory first and reads it to create a separate copy. The two libraries are independent. Edits made after migration stay in the version that saved them. Batch records can contain local paths. Keep them private.
 
 ## Run from source
 
@@ -78,5 +87,7 @@ After installation, `Start.cmd` also launches the editor. See [build, checks and
 ## Development and license
 
 [Release notes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Third-party notices](ThirdPartyNotices.txt) · [OpenCV license](OpenCV-LICENSE.txt) · [OpenCV notices](OpenCV-LICENSE-3RD-PARTY.txt)
+
+[Windows releases](https://github.com/PanAkatsuki/EroMangaDecensor/releases)
 
 Copyright © 2026 MangaDecensor contributors. EroMangaDecensor is released under the [GNU General Public License, version 3 only](LICENSE). This software comes without warranty. Third-party components retain their respective licenses.

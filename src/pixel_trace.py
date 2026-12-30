@@ -93,6 +93,7 @@ class Audit:
         self.configure('uniform')
 
     def configure(self,kind):
+        self.flat=kind=='flat'
         self.color=kind=='color'
         self.edged=kind=='edge'
         if self.color:
@@ -103,6 +104,9 @@ class Audit:
             import edge_pipeline
             self.groups,self.owner=edge_pipeline.GROUPS,edge_pipeline.OWNER
             self.previews=dict(self.groups,adaptive=PHASE_WRITES)
+        elif self.flat or kind=='grid':
+            import v2_steps
+            self.groups,self.owner,self.previews=v2_steps.layout(self.flat)
         else:
             self.groups,self.owner,self.previews=GROUPS,OWNER,PREVIEWS
 
@@ -147,7 +151,7 @@ class Audit:
             return
         if step>=0:
             self.record('meter')
-            self.record('detect')
+            if not self.flat:self.record('detect')
         if info.get('page_screen_peers'):
             self.record('peer')
 
@@ -342,9 +346,12 @@ def inspect(image,regions,index,**options):
     import bookmode
     import surfaces
     box=regions[index]
-    if not box.color_page and (bookmode.requested(box,options.get('block_type','edge')) not in ('uniform','edge')
+    if options.get('algorithm') is None and not box.color_page and (bookmode.requested(box,options.get('block_type','edge')) not in ('uniform','edge')
             or surfaces.requested(box,options.get('surface',surfaces.DEFAULT))!=surfaces.GRID):
-        raise ValueError('A color or B&W halftone box is required')
+        if surfaces.requested(box,options.get('surface',surfaces.DEFAULT))==surfaces.DEFAULT:
+            options['algorithm']=options.get('surface',surfaces.DEFAULT)
+        else:
+            raise ValueError('Use a current restoration algorithm for inspection')
     trace=Audit(index)
     token=current.set(trace)
     try:

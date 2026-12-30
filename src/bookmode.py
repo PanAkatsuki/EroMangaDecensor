@@ -16,7 +16,16 @@ def bind_color(regions,default):
     # 不把整本默认固化为单框指定。显式黑白 False 与跟随 None 必须区分。
     from dataclasses import replace
     check_color(default)
-    return tuple(r if r.book_color==default else replace(r,book_color=default) for r in regions)
+    def bind(r):
+        if r.book_color==default:
+            return r
+        # Old snapshots could pin only the monochrome surface. Resolve it
+        # before replacing the book color, including for pending candidates.
+        if r.color_override is None and r.surface_override is not None:
+            import algorithms
+            r=algorithms.normalize(r,r.surface_override)
+        return replace(r,book_color=default)
+    return tuple(map(bind,regions))
 
 def bind_page(image,regions,held,default):
     image.info['md_book_color']=check_color(default)

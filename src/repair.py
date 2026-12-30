@@ -678,15 +678,23 @@ def _oversize(src,gray,result,weights,region,alpha):
         weights[rows][ok]=m[ok]
 
 
-def restore(image,regions,split=True,blend_enabled=True,lines=True,classic=False,*,block_type="edge",clean_strength=edge_clean.DEFAULT,surface=surfaces.DEFAULT,pipeline=surfaces.CURRENT_FLOW):
+def restore(image,regions,split=True,blend_enabled=True,lines=True,classic=False,*,block_type=None,clean_strength=edge_clean.DEFAULT,surface=surfaces.DEFAULT,pipeline=surfaces.CURRENT_FLOW,algorithm=None):
     """同一参考框只测量一次。实际轮廓在合成时局部校正，外框始终只限制写回。"""
     from restore_flow import Frame, Options, process
     surfaces.check(surface)
     surfaces.check_flow(pipeline)
+    if block_type is None:block_type='edge' if algorithm is None else 'uniform'
     options=Options(split,blend_enabled,lines,classic,clean_strength)
     if block_type not in ('uniform','edge'):raise ValueError(tr('无法识别色块类型。'))
     regions=tuple(regions)
-    kinds=tuple('color' if getattr(r,'color_page',False) else bookmode.requested(r,block_type) for r in regions)
+    # UI, batch and CLI always supply the v2 plan. Retain the old Python
+    # entry point for regression comparisons and readers of v1 metadata.
+    v2=algorithm is not None
+    if v2:
+        import algorithms
+        regions,surface=algorithms.resolve(regions,algorithm,surface)
+    kinds=tuple('color' if getattr(r,'color_page',False) else
+                'uniform' if v2 else bookmode.requested(r,block_type) for r in regions)
     if 'color' in kinds:
         import color_restore
         if audit.current.get() is None and all(k=='color' for k in kinds):
@@ -697,7 +705,7 @@ def restore(image,regions,split=True,blend_enabled=True,lines=True,classic=False
     result=src.copy()
     weights=np.zeros(gray.shape,np.float32)
     from halftone_pipeline import analyze_page
-    plans,patterns=analyze_page(gray,regions,kinds,surface)
+    plans,patterns=analyze_page(gray,regions,kinds,surface,by_algorithm=v2)
     if 'color' in kinds:palette=color_restore.Palette(src)
     out=[]
     contours=chroma.contours(regions)
@@ -717,12 +725,16 @@ def restore(image,regions,split=True,blend_enabled=True,lines=True,classic=False
         uniform=kind=='uniform'
         seed=plan.reading.value
         if trace is not None:
-            if trace.index==len(out):trace.configure(kind)
+            if trace.index==len(out):trace.configure(('flat' if requested=='flat' else 'grid') if v2 else kind)
             trace.begin(len(out),r,src,gray,weights,diagnostics,step)
             if trace.tracking:
                 plan.describe(trace,r)
         report=dict(fine_pixels=0,surface_requested=requested,block_type_used=kind,
                     surface_used='screen' if step>0 else 'simple' if step<0 else 'flat',period_fallback=fallback)
+        if v2:
+            report['v2_algorithm']=requested
+            report['edge_hint']=r.block_type_override or ('edge' if block_type=='edge' else None)
+            report['block_type_used']='auto'
         if grid is not None:
             report.update(surface_used=requested,**grid.summary())
         if requested in surfaces.BALANCED:
@@ -733,14 +745,15 @@ def restore(image,regions,split=True,blend_enabled=True,lines=True,classic=False
         area=chroma.snapshot(src,weights,contours[len(out)])
         if step<0:
             used=r.override if r.override is not None else seed
-            if inner_tone.changed(r) or (uniform and requested==surfaces.GRID and used>0):
+            if inner_tone.changed(r) or (uniform and (v2 or requested==surfaces.GRID) and used>0):
                 inner_tone.commit(src,gray,result,weights,r,None,used,step,report)
             else:
                 _oversize(src,gray,result,weights,r,used)
                 if trace is not None and trace.tracking and trace.edged:
                     trace.record_rgb('edge_shape',trace.original,result[trace.region])
         else:
-            frame=Frame(r,*local_patch(gray,r.rect()),weights,seed,step,grid,requested,uniform,report,options,prior_samples=n)
+            frame=Frame(r,*local_patch(gray,r.rect()),weights,seed,step,grid,requested,uniform,report,options,
+                        prior_samples=n,v2=v2,edge_hint=report.get('edge_hint'))
             if uniform and requested==surfaces.GRID:
                 patterns.attach(frame,len(out),fallback)
             block=process(frame)

@@ -8,12 +8,12 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog,messagebox,ttk
 from PIL import Image, ImageOps, ImageTk
-from modes import preview_label
+import algorithms
 import bookmode
 import annotations
 from book_ui import Books
 import json
-from typebar import TypeBar
+from typebar import AlgorithmBar
 from export_format import OPTIONS, result_name
 from clean_batch import Batch, STATUS, REVIEW, DONE, files_in, default_dest, explain, MAX_WORKERS, worker_count
 BG='#10161d'
@@ -52,7 +52,6 @@ class BatchWindow(Books):
         self.surface=surfaces.current(editor.surface)
         self.next_surface=editor.initial_surface
         self.scanner=editor.scanner
-        self.next_type=None
         self.annotating=False
         self.importing=False
         self.inputs={}
@@ -131,7 +130,7 @@ class BatchWindow(Books):
         self.dst_text=self.label(bar,tr('默认在原图文件夹旁新建独立结果目录。'),9,MUTED)
         self.dst_text.pack(side='left',padx=7,fill='x',expand=True)
         self.dst_text.bind('<Configure>',lambda e:self.output_label())
-        self.typebar=TypeBar(setup,self.choose_type,self.choose_clean,self.choose_surface,self.choose_color)
+        self.typebar=AlgorithmBar(setup,self.choose_surface)
         self.typebar.pack(fill='x',padx=5,pady=(0,6))
         style=ttk.Style(top)
         if 'clam' in style.theme_names():style.theme_use('clam')
@@ -233,7 +232,7 @@ class BatchWindow(Books):
     def show(self):
         if not self.job and not self.source:
             self.book_color=self.editor.book_color if self.next_color is None else self.next_color
-            self.block_type=self.next_type or self.editor.block_type
+            self.block_type=self.editor.block_type
             self.clean_strength=self.editor.clean_strength
             self.surface=surfaces.current(self.next_surface or self.editor.surface)
             self.scanner=self.editor.scanner
@@ -281,47 +280,24 @@ class BatchWindow(Books):
         except Exception as e:self.error(e);return
         self.notify(warning or tr('清单已更新，可在结果文件夹中查看。'),GOLD if warning else MINT)
 
-    def choose_type(self,kind):
-        if self.running or self.job:return
-        self.block_type=bookmode.check(kind)[0]
-        ed=self.editor
-        if self.sid and self.sid==ed.sid and ed.block_type!=kind and ed.path:
-            ed.choose_type(kind,from_book=True)
-        self.remember_settings()
-        self.next_type=None if self.source else kind
-        self.controls()
-        self.notify(tr('本批次所有页面使用')+bookmode.TYPES[kind]+tr('，开始导出后固定。'))
-
-    def choose_color(self,value):
-        if self.job or self.running:return
-        self.book_color=bookmode.check_color(value)
-        self.next_color=None if self.source else value
-        ed=self.editor
-        if self.sid and self.sid==ed.sid and ed.book_color!=value and ed.path:
-            ed.choose_color(value,from_book=True)
-        self.remember_settings()
-        self.preview_id+=1
-        self.controls()
-        self.notify(tr('整本默认使用')+bookmode.COLORS[value]+tr('。已指定颜色的选框保持不变。'))
+    @property
+    def algorithm(self):
+        return algorithms.default(self.surface,self.book_color)
 
     def choose_surface(self,value):
         if self.job or self.running:return
-        value=surfaces.current(value)
-        self.surface=value
-        self.next_surface=None if self.source else value
+        value=algorithms.default(value)
+        self.book_color=value==algorithms.COLOR
+        if not self.book_color:self.surface=value
+        self.next_color=None if self.source else self.book_color
+        self.next_surface=None if self.source else self.surface
         ed=self.editor
-        if self.sid and self.sid==ed.sid and ed.surface!=value and ed.path:
+        if self.sid and self.sid==ed.sid and ed.algorithm!=value and ed.path:
             ed.choose_surface(value,from_book=True)
         self.remember_settings()
+        self.preview_id+=1
         self.controls()
-        self.notify(tr('整本使用')+surfaces.OPTIONS[value]+tr('。单独设置的选框保留各自的方式。'))
-
-    def choose_clean(self,value):
-        if self.job or self.running:return
-        self.clean_strength=value
-        self.remember_settings()
-        self.controls()
-        self.notify(tr('整本边缘净化 {0}% 。开始导出后锁定。', f'{value}'))
+        self.notify(tr('整本使用')+algorithms.choices()[value]+tr('。单独设置的选框保留各自的方式。'))
 
     def export_format(self):
         return tuple(OPTIONS)[self.export_kind.current()]
@@ -489,6 +465,7 @@ class BatchWindow(Books):
                 self.recursive.set(bool(doc.get('recursive')))
                 self.set_source(folder)
             if not self.names:raise ValueError(tr('请先选择含有原图的文件夹。'))
+            plan=algorithms.from_document(doc) if self.switching else None
         except Exception as e:
             self.error(e)
             return
@@ -496,8 +473,10 @@ class BatchWindow(Books):
         folder=self.source
         self.pending_source=src
         # 整本标注导入保留当前选择。通过“标注管理”切换版本时也恢复该版本的整本偏好。
-        self.pending_color=doc.get('book_color',False) if self.switching and self.editor.initial_color is None else None
+        self.pending_color=(plan==algorithms.COLOR if self.switching and self.editor.initial_color is None else None)
         self.pending_surface=doc.get('surface') if self.switching and self.editor.initial_surface is None else None
+        if self.pending_color is False and 'plan' in doc and self.editor.initial_surface is None:
+            self.pending_surface=plan
         self.running=self.importing=True
         self.run_total=len(names)
         self.completed=0
@@ -596,8 +575,7 @@ class BatchWindow(Books):
         self.next_color=None
         self.surface=surfaces.current(self.next_surface or (self.editor.surface if follow else surfaces.DEFAULT))
         self.next_surface=None
-        self.block_type=self.next_type or bookmode.read(self.source,default)
-        self.next_type=None
+        self.block_type=bookmode.read(self.source,default)
         self.dest=default_dest(self.source)
         self.export_kind.set(OPTIONS[self.editor.output_format.get()])
         self.method='local'
@@ -749,8 +727,8 @@ class BatchWindow(Books):
             self.clean_strength=self.job.clean_strength
             self.surface=self.job.surface
             self.scanner=self.job.scanner
-        self.typebar.sync(self.block_type,running,bool(self.job),self.clean_strength,surface=self.surface,color=self.book_color)
-        self.method_label.config(text=tr('彩色 · 自适应') if self.book_color else preview_label(self.block_type,self.selected_method()))
+        self.typebar.sync(self.algorithm,running,bool(self.job))
+        self.method_label.config(text=algorithms.choices()[self.algorithm])
         self.export_kind.configure(state='disabled' if self.job or running else 'readonly')
         self.parallel.configure(state='disabled' if running else 'readonly')
         if self.source:self.src_text.config(text=short(self.source,43))
@@ -907,13 +885,9 @@ class BatchWindow(Books):
                 self.keep_source(self.job.root/'batch.json')
                 self.inputs={}
                 self.issues={}
-                bookmode.remember(self.source,self.block_type)
-                if self.editor.path and self.editor.path.parent==self.source and not self.editor.batch_page and self.editor.book_color!=self.book_color:
-                    self.editor.choose_color(self.book_color)
-                if self.editor.path and self.editor.path.parent==self.source and not self.editor.batch_page and self.editor.block_type!=self.block_type:
-                    self.editor.choose_type(self.block_type)
-                if self.editor.path and self.editor.path.parent==self.source and not self.editor.batch_page and self.editor.surface!=self.surface:
-                    self.editor.choose_surface(self.surface)
+                if (self.editor.path and self.editor.path.parent==self.source and
+                        not self.editor.batch_page and self.editor.algorithm!=self.algorithm):
+                    self.editor.choose_surface(self.algorithm)
         except Exception as e:self.error(e);return
         job=self.job
         workers=max(0,self.parallel.current())

@@ -89,7 +89,7 @@ def batch(base,exe):
             assert regs[0].surface_override==(None,'flat','adaptive_paper','adaptive_paper')[j]
             dest=job.paths(j)
             document=json.loads(dest['detections.json'].read_text('utf8'))
-            ref,info=repair.restore(im,regs,block_type=job.block_type,surface=surface)
+            ref,info=repair.restore(im,regs,block_type=job.block_type,surface=surface,algorithm=surface)
             assert document['surface']==surface and document['detections'][0]['surface_used']==info[0]['surface_used']
             with Image.open(dest['clean.'+job.fmt]) as img:assert np.array_equal(img,ref)
     job=cb.Batch.create(folder,base/'seed',block_type='edge',marks=entries,surface='screen')

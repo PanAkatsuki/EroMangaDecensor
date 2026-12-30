@@ -78,6 +78,9 @@ def editor(folder):
         assert not ed.regions
         box = api.Region(95, 56, 86, 14, override=.6, surface_override='flat')
         ed.commit((box,), 0)
+        # Loading a v1 flat override pins its algorithm even if the book becomes color.
+        box = replace(box, color_override=False)
+        assert ed.regions == (box,)
         ed.switch('original')
         ed.key(shortcut)
         assert str(button['state']) == 'disabled' and ed.regions == (box,)

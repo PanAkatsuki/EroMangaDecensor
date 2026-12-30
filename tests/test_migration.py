@@ -83,7 +83,7 @@ def db(base):
         paths.append(earlier.path)
         before=list(map(digest,paths))
         now=bookstore.Catalog()
-        assert now.path==base/'EroMangaDecensor'/'library.sqlite3'
+        assert now.path==base/'EroMangaDecensor'/'library-v2.sqlite3'
         assert now.latest(base)['title']=='previous preview' and now.latest(base)['settings']['surface']=='adaptive_paper'
         now.create(base,'latest',settings={'surface':'auto'})
         assert before==list(map(digest,paths))
@@ -110,6 +110,15 @@ def db(base):
         with patch.dict(os.environ, MANGADECENSOR_PREFS_DIR=str(base/'clean')):
             assert ui_locale.preference()=='en' and angle_step.read()==1.
             assert not bookstore.Catalog().latest(base)
+        with patch.dict(os.environ, MANGADECENSOR_PREFS_DIR=str(base/'v1-profile')):
+            old=bookstore.Catalog(base/'v1-profile'/'library.sqlite3')
+            old.create(base,'v1 book',settings={'surface':'adaptive_paper','book_color':False})
+            fingerprint=digest(old.path)
+            copied=bookstore.Catalog()
+            assert copied.latest(base)['title']=='v1 book' and copied.path!=old.path
+            copied.create(base,'v2 book',settings={'plan':'color'})
+            assert old.latest(base)['title']=='v1 book' and digest(old.path)==fingerprint
+            assert bookstore.Catalog().latest(base)['title']=='v2 book'
         print('Independent profile, preview import and isolated preferences OK',flush=True)
 
 

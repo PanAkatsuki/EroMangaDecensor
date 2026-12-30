@@ -83,7 +83,7 @@ def _parallel_evidence(im,gray,region):
             for r in proposals if not opaque(gray,r)]
 
 
-def scan(im,existing,region,book_level=None):
+def scan(im,existing,region,book_level=None,*,use_context=True):
     from ink_bands import obtain,decide,opaque,likely_stroke
     from barscan import proposals
     from bar_rank import ranked
@@ -123,6 +123,7 @@ def scan(im,existing,region,book_level=None):
             x,y,w,h,a,q=map(float,z[:6])
             if not (0<=x<=im.width and 0<=y<=im.height and max(w,h)<=np.hypot(*im.size)+1):continue
             add(region(x,y,w,h,(a+90)%180-90,score=round(min(.79,.36+.43*q),5),origin='tone_band'))
+        alternates=[] if use_context and not colorful and gray.size>600000 else None
         if len(found)>len(seeded):
             from bar_review import classify, screen_evidence, context
             primary=np.array([(r.x,r.y,r.w,r.h,r.angle,r.score,int(r.origin=='tone_band'))
@@ -132,7 +133,7 @@ def scan(im,existing,region,book_level=None):
             if not colorful and context(gray,primary) and screen_evidence(gray,primary):
                 # Parallel edges can bridge gaps in a halftone. Never add them directly.
                 more=_parallel_evidence(im,gray,region)
-            approved,review=classify(gray,primary,weak,more,colorful,book_level)
+            approved,review=classify(gray,primary,weak,more,colorful,book_level,alternates)
             found=list(seeded)
             def build(z):
                 x,y,w,h,a,q,kind=map(float,z[:7])
@@ -148,6 +149,14 @@ def scan(im,existing,region,book_level=None):
                 if any(duplicate(r,s) for s in (*existing,*found,*(v for v,_ in waiting))):continue
                 reason=tr('彩色页请手动确认') if colorful else tr('形状或透底亮度不确定，请核对后采用')
                 waiting.append((allow_rim(r),reason))
+        elif alternates is not None and (book_level or ranked_rows):
+            alternates.append([])
+        # Keep the point picker, clipped thumbnail detector and colour
+        # confirmation paths independent from the full-page review.
+        if alternates:
+            from bar_context import sort_candidates
+            found,waiting=sort_candidates(gray,found,waiting,ranked_rows,alternates[0],
+                                           book_level,existing,region)
     found.sort(key=lambda r:(round(r.y),round(r.x)))
     return tuple(found),tuple(waiting)
 

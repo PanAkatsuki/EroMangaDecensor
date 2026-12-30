@@ -8,16 +8,20 @@ import os, sqlite3, json, time, zlib, tempfile
 from clean_batch import META, FORMAT, DONE, digest, checked
 
 def location():
-    return product.data_root()/'library.sqlite3'
+    return product.data_root()/'library-v2.sqlite3'
 
 def seed_library(dest):
     """首次启动时只读旧库，拷贝独立快照。并发启动时只允许一个快照成为新库。"""
     if dest.exists():return
-    source=product.previous_file(dest.name)
+    old_name='library.sqlite3'
+    source=dest.with_name(old_name)
+    if not source.is_file():
+        if product.custom_data():return
+        source=product.previous_file(old_name)
     if source is None:
-        source=product.legacy_root()/dest.name
+        source=product.legacy_root()/old_name
         for version in ('2.6-Test','2.5-Test','2.4-Test','2.3.0','2.2.1-Test','2.2-Test','2.1-Test'):
-            previous=source.parent/version/dest.name
+            previous=source.parent/version/old_name
             if previous.is_file():
                 source=previous
                 break
@@ -53,7 +57,7 @@ class Catalog:
 
     def setup(self):
         self.path.parent.mkdir(parents=True,exist_ok=True)
-        if not product.custom_data() and self.path==location():
+        if self.path==location():
             seed_library(self.path)
         db=sqlite3.connect(str(self.path),timeout=2)
         try:
@@ -177,7 +181,8 @@ class Catalog:
             doc['source_sha256']=row['hash']
             doc['input_kind']='manual' if row.get('input_kind')=='manual' else 'import'
             result[row['name']]=doc
-        prefs=dict(recursive=job.doc['recursive'],scanner=job.scanner,fmt=job.fmt,book_color=job.book_color,block_type=job.block_type,clean_strength=job.clean_strength,surface=job.surface,
+        import algorithms
+        prefs=dict(plan=algorithms.default(job.surface,job.book_color),recursive=job.doc['recursive'],scanner=job.scanner,fmt=job.fmt,book_color=job.book_color,block_type=job.block_type,clean_strength=job.clean_strength,surface=job.surface,
                    method=job.method,output=str(job.root))
         self.create(job.source,tr('自动检测结果'),result,cursor,prefs)
 

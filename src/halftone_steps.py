@@ -2,7 +2,9 @@
 from ui_locale import tr
 from halftone_pipeline import GROUPS, OWNER, FALLBACK
 
+from v2_steps import LABELS
 TEXT = {
+    **LABELS,
     'analysis_grid': '网点分析',
     'base': '反算与保护',
     'g_meter': '手动值优先。本框有测光样本或检测估计时独立测光。',
@@ -83,6 +85,7 @@ TEXT = {
     'balance_rim': '双向边缘修正',
     'balance_tone': '局部底色参照',
     'balance_counts': '窗口 {0}/{1} · 提亮 {2} · 压暗 {3}',
+    'signed_counts': '同相位边缘 · 提亮 {0} px · 压暗 {1} px',
     'rim_recheck': '复核后重测边缘 · {0} px',
     'balance_unconfirmed': '未确认连续且方向相反的亮暗带',
     'balance_covered': '没有可独立修正的剩余像素',
@@ -94,6 +97,9 @@ TEXT = {
     'dark_count': '局部深色边缘 {0} 像素',
     'dark_counts': '各边改动 {0} px',
     'dark_rect': '上 {0} · 右 {1} · 下 {2} · 左 {3} px',
+    'soft_support': '没有两条边同时支持更宽的过渡',
+    'soft_fit': '柔边宽度 {0} px · 借用参照 {1} 边',
+    'soft_confirmed': '跨边复核通过 {0} 边',
     'dark_prior': '已处理、不可写或提亮量不足一个灰度级',
     'dark_no_base': '缺少足够长且底色稳定的边段',
     'dark_no_dip': '未确认比内部更深的连续窄带',
@@ -157,7 +163,7 @@ TEXT = {
     'darker': '压暗',
     'color': '色度',
     'waiting': '正在记录各模块的像素变化…',
-    'empty': '请选择彩色框或黑白网点框。',
+    'empty': '请选择一个选框。',
     'guide': '单击锁定像素，拖动平移，滚轮缩放。',
     'pin': '已锁定 · 再点解锁',
     'other': '此像素不属于当前框。',
@@ -294,7 +300,7 @@ STEPS = {
     'line_rim': ('rim', '单向线纹通过验证，边缘两侧有可用样本。', '沿同一相位减弱边缘亮暗带，跳过已有修正。'),
     'tone_rim': ('rim', '网点复核后仍回退平涂，不透明度在 12% 和 86% 之间', '沿轮廓比较内外底色。仅提亮有连续暗带证据的窄边缘，避开线稿和已修正像素。'),
     'segment': ('rim', '有可处理的矩形或多边形边界', '逐段比较边界两侧，校正局部明暗差。'),
-    'phase_rim': ('rim', '已确认主网格或后续复核通过', '按相同相位比较边界样本，共用分段修正前的参照。'),
+    'phase_rim': ('rim', '已确认主网格或后续复核通过', '分段比较内外同相位样本，提亮暗边、压暗亮边。两组网点都支持时才调整对比度。'),
     'initial': ('rim', '矩形有校准候选，或多边形主网格满足透明度范围', '合并初始边缘估计与已修正结果，避免重复补偿。'),
     'white': ('paper', '短边 ≥ 12 px，6% < 不透明度 < 91%', '根据连续白底补光，与降噪分支同源，每像素只取较强项。'),
     'noisy': ('paper', '短边 ≥ 15 px，6% < 不透明度 < 91%', '从原始白底参照检测灰斑，只显示胜出的增量。'),
@@ -368,6 +374,10 @@ def _skipped(t, name):
         if t.report.get('surface_used')!='flat':return 'not_flat'
         return 'geometry'
     if name=='polygon' and not f['custom']:return 'rect'
+    if name=='initial' and not f['has_grid'] and not f['custom']:
+        if t.report.get('surface_used')!='flat':return 'not_flat'
+        if f['short']<12. or not .12<t.report['opacity_used']<.86:return 'geometry'
+        return 'not_selected'
     if name in ('small','narrow_meter'):
         if f['manual']:return 'manual'
         if f['detector'] or f['samples']:return 'known'
@@ -431,6 +441,25 @@ def _corner_stats(items,f):
         items.append(word('corner_near',sum(n>0 for n in counts),sum(counts)))
 
 
+def _soft_stats(items,r):
+    if r.get('soft_rim_pixels'):
+        items.append(word('dark_rect',*r['soft_rim_counts']))
+        items.append(word('soft_fit',r['soft_rim_sigma'],r['soft_rim_borrowed']))
+        if r.get('soft_rim_confirmed'):
+            items.append(word('soft_confirmed',r['soft_rim_confirmed']))
+
+
+def _phase_stats(items,t):
+    overlap=t.report.get('rim_contested',0)
+    if overlap:
+        phase=t.report.get('rim_phase_won',0)
+        items.append(tr('冲突 {0} px · 同相位采用 {1} px · 分段采用 {2} px',overlap,phase,overlap-phase))
+    change=t.layers.get('phase_rim')
+    if change is not None and change.indices.size:
+        up=int((change.after>change.before).sum())
+        items.append(word('signed_counts',up,change.indices.size-up))
+
+
 def _balance_stats(items,f,r):
     if f.get('balance_tone'):
         items.append(word('balance_tone'))
@@ -448,7 +477,7 @@ def stage_details(t,name):
     key=STAGES[name]
     ran=t.ran[name]
     f,r=t.facts,t.report
-    items=[word('stage_count',len(ran),len(GROUPS[name]))]
+    items=[word('stage_count',len(ran),len(t.groups[name]))]
     if name in ('texture','rim') and r.get('line_pixels'):
         items.append(word('line_stats',f"{r['line_period_px']:.3f}",r['line_phase_deg']))
     if name=='metering':
@@ -482,7 +511,11 @@ def stage_details(t,name):
     if name=='paper' and f.get('compact_sides'):
         items.append(word('sides',f['anchors']))
         items.append(word('compact_sides',f['compact_sides']))
-    if name=='rim':_balance_stats(items,f,r)
+    if name=='rim':
+        if r.get('border_checked'):items.append(tr('采用 {0}/{1} 段',r.get('border_windows',0),r['border_checked']))
+        _soft_stats(items,r)
+        _phase_stats(items,t)
+        _balance_stats(items,f,r)
     if name=='rim' and 'tone_stable' in f:
         items.append(word('tone_counts',f['tone_stable'],f['tone_accepted']))
     if name=='rim' and 'strip_edge_sides' in f:
@@ -545,10 +578,17 @@ def details(t,name):
         import edge_steps
         if edge_steps.handles(t,name):
             return edge_steps.details(t,name,status(t,name),word)
+    if t.flat or name=='border':
+        from v2_steps import describe
+        decision=describe(t,name,status(t,name),word)
+        if decision:return decision
     if name in GROUPS:return stage_details(t,name)
     group,condition,method=STEPS[name]
     state=status(t,name)
     f,r=t.facts,t.report
+    if name=='initial' and not f.get('has_grid') and not f.get('custom'):
+        condition='无网点矩形回退平涂，短边至少 12 px，至少两条边的柔化宽度一致。'
+        method='逐边估算透明度过渡。只有一条可靠边时，用其他边的内外样本交叉验证，沿长边分段修正，避开墨线。'
     if name=='balance_rim' and (f.get('balance_tone') or
                                 (state=='off' and not f.get('has_grid') and not f.get('edge_period'))):
         condition='网点复核后回退平涂，不透明度在 12% 和 86% 之间，轮廓两侧底色稳定且接近。'
@@ -581,6 +621,10 @@ def details(t,name):
         items.append(word('paper_need',f['white_near'],10))
     if name=='noisy' and 'noisy_pairs' in f:
         items.append(word('paper_need',f['noisy_pairs'],8))
+    if name in ('adaptive','phase_commit') and r.get('phase_protected_pixels'):
+        items.append(tr('保留已有修正 {0} px',r['phase_protected_pixels']))
+    if name=='initial':_soft_stats(items,r)
+    if name=='phase_rim':_phase_stats(items,t)
     if name=='balance_rim':_balance_stats(items,f,r)
     if name=='dark_rim' and 'dark_counts' in f:
         counts=f['dark_counts']

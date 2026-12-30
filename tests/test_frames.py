@@ -9,7 +9,7 @@ import tkinter as tk
 import numpy as np
 from PIL import Image
 import clean_beta as api, clean_batch as cb, frame_edit as frames, annotations
-import repair, classic55, poly_tone, polyshape as poly
+import repair, classic55, poly_tone, polyshape as poly, algorithms
 from test_recovery import pattern
 from refit import allow_rim
 
@@ -111,7 +111,8 @@ def test_window(base,path,r):
     ed.commit((r,),0)
     ed.fit(r)
     wait()
-    for b in [*ed.targets.values(),ed.buttons['step'],ed.buttons['left'],ed.buttons['right'],ed.detail_slider,ed.list]:
+    for b in [*ed.targets.values(),ed.buttons['step'],ed.buttons['left'],ed.buttons['right'],
+              ed.slider,ed.buttons['fine'],*ed.typebar.surface_buttons.values(),ed.list]:
         print(b,b.winfo_width(),b.winfo_height(),flush=True)
         assert b.winfo_ismapped() and b.winfo_height()>=10
     ed.fit()
@@ -204,7 +205,8 @@ def test_window(base,path,r):
     ed.history(False)
     assert current()==final
     wait()
-    assert np.array_equal(ed.last_result,repair.restore(ed.im,ed.regions)[0])
+    assert np.array_equal(ed.last_result,repair.restore(ed.im,ed.regions,algorithm=ed.algorithm,
+                          surface=ed.surface,block_type=ed.block_type)[0])
     ed.close()
     launch()
     assert current()==final and len(current().inner_vertices)==5 and len(current().vertices)==5
@@ -233,7 +235,8 @@ def exports(base,source,pic,r,exe):
         for i in range(2):
             im,regs=job.open_page(api,i)
             assert regs==(r,)
-            truth=repair.restore(im,[r],block_type=job.block_type)[0]
+            truth=repair.restore(im,[r],block_type=job.block_type,surface=job.surface,
+                                 algorithm=algorithms.default(job.surface,job.book_color))[0]
             with Image.open(job.paths(i)['clean.'+job.fmt]) as fx:assert np.array_equal(fx,truth)
             with Image.open(job.paths(i)['mask.png']) as m:assert np.array_equal(m,poly.mask(im.size,[r]))
     print('batch JSON, mask and decoded result OK',len(batches),flush=True)

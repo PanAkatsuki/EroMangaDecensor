@@ -17,6 +17,7 @@ class Inversion:
     base_opacity: float | None = None
     edge_prior: tuple | None = None
     release: np.ndarray | None = None
+    edge_params: tuple = ()
 
     def editable(self, raw):
         # 分区判为前景的原像素不参与后续的纹理和公共修正。
@@ -39,8 +40,11 @@ def uniform(frame):
         if samples:
             block.edge_prior = samples[0]
         return block
-    return Inversion(*engine55.solve(frame.raw, frame.bar, seed, r.override,
-                                     frame.integer_step, getattr(r, 'fine', True), frame.report))
+    params=[]
+    result=engine55.solve(frame.raw, frame.bar, seed, r.override,
+                          frame.integer_step, getattr(r, 'fine', True), frame.report,
+                          edge_params=params)
+    return Inversion(*result,edge_params=tuple(params))
 
 
 def edged(frame):
@@ -49,4 +53,17 @@ def edged(frame):
 
 
 def solve(frame):
-    return uniform(frame) if frame.uniform else edged(frame)
+    if not frame.uniform:
+        return edged(frame)
+    block=uniform(frame)
+    if frame.v2 and block.opacity>0.:
+        import adaptive_border
+        if audit.active() is not None:
+            anchor=block.pixels
+            if block.edge_prior is not None:
+                pos,values=block.edge_prior
+                anchor=anchor.copy()
+                anchor[pos]=values
+            audit.record('inverse',anchor)
+        block=adaptive_border.analyze(frame,block)
+    return block

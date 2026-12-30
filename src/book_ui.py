@@ -2,6 +2,7 @@
 from ui_locale import tr
 import app_info as product
 import surfaces
+import algorithms
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -95,7 +96,9 @@ class SourceDialog(tk.Toplevel):
         if not self.tree.selection():return
         k,r=self.entries[int(self.tree.selection()[0])]
         if k=='local':
-            msg=tr('上次位置  ')+shorten(r['cursor'] or tr('首页'),50)+'    ·    '+bookmode.TYPES.get(r['settings'].get('block_type'),tr('按目录设置'))
+            try:label=algorithms.choices()[algorithms.from_document(r['settings'])]
+            except ValueError as exc:label=str(exc)
+            msg=tr('上次位置  ')+shorten(r['cursor'] or tr('首页'),50)+'    ·    '+label
         else:msg=shorten(r['path'].parent,70)+tr('    ·    {0} 页已校正', f"{r['edited']}")
         self.details.config(text=msg)
 
@@ -121,7 +124,7 @@ class Books:
         self.origin_title=''
 
     def settings(self):
-        return dict(self.scan_prefs,recursive=self.recursive.get(),book_color=self.book_color,block_type=self.block_type,scanner=self.scanner,clean_strength=self.clean_strength,surface=self.surface,
+        return dict(self.scan_prefs,recursive=self.recursive.get(),plan=self.algorithm,book_color=self.book_color,block_type=self.block_type,scanner=self.scanner,clean_strength=self.clean_strength,surface=self.surface,
                     fmt=self.export_format(),method=self.selected_method())
 
     def show_error(self,exc):
@@ -222,6 +225,10 @@ class Books:
     def restore_session(self,session,resume=False):
         if self.running or self.job:return
         pre=session['settings']
+        try:algorithms.from_document(pre)
+        except ValueError as exc:
+            self.error(exc)
+            return
         if self.recursive.get()!=bool(pre.get('recursive')):
             self.recursive.set(bool(pre.get('recursive')))
             self.scan(restore=False)
@@ -256,9 +263,11 @@ class Books:
         self.save_status.config(text=tr('已恢复草稿'),fg=MINT)
         prefs=session['settings']
         self.scan_prefs={k:prefs[k] for k in ('scan_level',) if k in prefs}
-        self.book_color=bookmode.check_color(prefs.get('book_color',False))
+        plan=algorithms.from_document(prefs)
+        self.book_color=plan==algorithms.COLOR
         if self.editor.initial_color is not None:self.book_color=self.editor.initial_color
         if prefs.get('surface') in surfaces.OPTIONS:self.surface=surfaces.current(prefs['surface'])
+        if plan!=algorithms.COLOR:self.surface=plan
         if self.editor.initial_surface is not None:self.surface=self.editor.initial_surface
         if 'clean_strength' in prefs:self.clean_strength=prefs['clean_strength']
         if prefs.get('block_type') in bookmode.TYPES:self.block_type=prefs['block_type']

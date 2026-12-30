@@ -64,6 +64,9 @@ class Contour:
         self.valid = np.zeros(shape,bool)
         self.valid[keep] = True
         self.depth = depth
+        # Only the current patch owns this mask. Never serialize it into
+        # a batch report or share it across neighboring polygon tiles.
+        self.border_fixed = None
         if polygon is None:
             x,y,angle,w,h = bar
             c,s = np.cos(np.deg2rad(angle)),np.sin(np.deg2rad(angle))

@@ -581,7 +581,7 @@ def refine_shading(src,sides,normals,dist,alpha,step):
     return base+delta
 
 
-def solve(raw,bar,prior,manual,step,fine=True,report=None):
+def solve(raw,bar,prior,manual,step,fine=True,report=None,*,edge_params=None):
     sides,normals,window=geometry(raw.shape,bar)
     dist=np.minimum.reduce(sides)
     alpha,slope=exposure(raw,sides,normals,window,prior)
@@ -589,7 +589,9 @@ def solve(raw,bar,prior,manual,step,fine=True,report=None):
         alpha,slope=manual,0.
     if alpha==0:
         return raw.copy(),window,0.
-    mask,_=refine_edges(raw,sides,normals,window,alpha)
+    mask,params=refine_edges(raw,sides,normals,window,alpha)
+    if edge_params is not None:
+        edge_params.extend(params)
     inv=np.minimum(raw/(1.-alpha*mask),255.)
     tone=mean(inv)
     inv+=mask*np.clip(slope*(tone-215),-4.,3.)*unit((tone-90.)/55.)
