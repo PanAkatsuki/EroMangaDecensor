@@ -113,4 +113,3 @@ def refine(g,im,t,dist,sides,normals,protected,report,prior,mask):
         result[y,x]+=trust*(bg-result[y,x])
     report.update(rim_profiles=n,rim_pixels=int(np.sum(abs(result-before)>.5)),halo_pixels=int(np.sum(abs(before-im)>.5)))
     return result
-

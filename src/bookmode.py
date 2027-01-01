@@ -92,4 +92,3 @@ def remember(folder,kind):
             try:tmp.unlink(missing_ok=True)
             except OSError:pass
         return False
-

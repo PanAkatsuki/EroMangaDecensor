@@ -77,4 +77,3 @@ def review(editor, items):
     canvas.bind('<Configure>',paint)
     win.grab_set()
     win.focus_set()
-

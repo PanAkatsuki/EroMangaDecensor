@@ -78,4 +78,3 @@ def clean(fixed, raw, profile, sides, normals, allowed, amount):
         correction=np.clip(target-fixed[y,x]-2.,0.,52.)*quiet
         result[y,x]+=correction*(amount/100.)
     return result
-

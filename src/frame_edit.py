@@ -206,4 +206,3 @@ class FrameEdit:
             return tr('外框 · {0} 个顶点\n包围范围 {1} × {2} px', f'{len(q)}', f'{w:.1f}', f'{h:.1f}')
         if r.inner_vertices:return tr('整体 · {0}\n内框 {1} 点    外框 {2} 点', f'{screen}', f'{len(inner(r))}', f'{len(r.outline())}')
         return tr('整体 · {0} 个顶点   {1}\n内框 {2} × {3}   {4}°', f'{len(r.outline())}', f'{screen}', f'{r.w:.1f}', f'{r.h:.1f}', f'{r.angle:+.2f}')
-

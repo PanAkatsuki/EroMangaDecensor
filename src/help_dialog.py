@@ -13,6 +13,11 @@ GROUPS=(
         ('PgUp / PgDn',tr('上一页或下一页')),
         ('Ctrl + S',tr('保存标注或更新复核页')),
         ('Ctrl + Shift + S',tr('导出当前页或更新批次')),
+        (None,tr('多选')),
+        (tr('Ctrl + 单击'),tr('在画布或列表中选中或取消一个框')),
+        (tr('Shift + 单击'),tr('按框号连续选择')),
+        ('Ctrl + A',tr('选中本页所有框')),
+        ('Delete',tr('删除所选框')),
     )),
     (tr('选框与预览'),(
         (tr('恢复算法'),tr('整本默认，本框菜单可单独指定')),
@@ -85,7 +90,7 @@ def show(parent,font):
     win.withdraw()
     win.transient(parent)
     win.title(tr('使用帮助  ·  ')+product.TITLE)
-    win.configure(bg='#10161d',padx=20,pady=12)
+    win.configure(bg='#10161d',padx=16,pady=8)
     win.resizable(False,False)
     top=tk.Frame(win,bg=win['bg'])
     top.pack(fill='x')
@@ -94,21 +99,27 @@ def show(parent,font):
     brand.draw(mark)
 
     def label(box,text,size=14,fg='#eaf1f6',bold=False):
-        return tk.Label(box,text=text,bg=box['bg'],fg=fg,anchor='w',justify='left',
+        return tk.Label(box,text=text,bg=box['bg'],fg=fg,anchor='w',justify='left',bd=0,pady=0,
                         font=(font,-size,'bold' if bold else 'normal'))
     label(top,product.TITLE,20,bold=True).pack(side='left',padx=9)
     tk.Button(top,text=tr('GPL-3.0-only · 许可与声明'),name='license',command=lambda:show_license(win,font),
               font=(font,-13),bg='#19232e',fg='#79e4ce',cursor='hand2',relief='flat').pack(side='right')
     body=tk.Frame(win,bg=win['bg'])
-    body.pack(fill='x',pady=10)
+    body.pack(fill='x',pady=6)
     for i,(heading,items) in enumerate(GROUPS):
-        box=tk.Frame(body,bg='#19232e',padx=12,pady=10)
+        box=tk.Frame(body,bg='#19232e',padx=10,pady=6)
         box.grid(row=0,column=i,padx=(10 if i else 0,0),sticky='nsew')
         label(box,heading,15,'#79e4ce',True).grid(row=0,column=0,columnspan=2,sticky='w',pady=(0,7))
         for j,(key,action) in enumerate(items,1):
-            label(box,key,13,'#9acafe',True).grid(row=j,column=0,sticky='w',pady=2,padx=(0,10))
+            if key is None:
+                label(box,action,15,'#79e4ce',True).grid(row=j,column=0,columnspan=2,sticky='w',pady=(6,4))
+                continue
+            label(box,key,13,'#9acafe',True).grid(row=j,column=0,sticky='w',pady=1,padx=(0,10))
             label(box,action,13).grid(row=j,column=1,sticky='w')
     label(win,tr('在顶部选择平涂、网点或彩色。右侧可为单个框指定算法，边缘自动判断。'),13,'#c6d3df').pack(anchor='w')
+    label(win,tr('金色主框是最后加入的框或连选终点。修改恢复算法或不透明度会影响所有选中的框。'),13,'#c6d3df').pack(anchor='w')
+    label(win,tr('应用到整页')+'  ·  '+tr('将主框的恢复算法和不透明度应用到本页所有框'),13,'#79e4ce',True).pack(anchor='w')
+    label(win,tr('应用到整页时保留随书设置，自动不透明度逐框测量，框的位置和形状不变。按 Ctrl+Z 一次撤销。'),13,'#c6d3df').pack(anchor='w')
     label(win,tr('批量自动标注跳过已保存和已导入的页面，包括零框页。按 A 可补检当前页。'),13,'#c6d3df').pack(anchor='w')
     label(win,tr('标注自动保存在本机。单页导出会新建结果文件夹，原图保持不变。'),13,'#c6d3df').pack(anchor='w')
     label(win,tr('复核已有批次时，更新本页会备份上次结果。'),13,'#c6d3df').pack(anchor='w')

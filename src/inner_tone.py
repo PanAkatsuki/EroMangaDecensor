@@ -1,5 +1,6 @@
 """共用写回器。参考框负责测光，实际轮廓只改变与参考框有差异的局部。"""
 import pixel_trace as audit
+import surfaces
 import numpy as np
 import polyshape as poly
 import poly_tone, engine55, recovery, edge_clean
@@ -164,7 +165,7 @@ def _write(src,gray,result,weights,r,region,fixed,cov):
     weights[region][take]=cov[take]
 
 def _grid_tile(gray,r,ref,q,patch,alpha,step,report,grid,raw,box,sl,keep,
-               dist,mask,normals,weights,modified,initial):
+               dist,mask,normals,weights,modified,initial,edge_candidates=()):
     from finish_restore import (available,edges,screen_edges,paper_edges,
                                 needs_tone_rim,tone_edges,remaining_edges)
     flat=report.get('v2_algorithm')=='flat'
@@ -199,6 +200,7 @@ def _grid_tile(gray,r,ref,q,patch,alpha,step,report,grid,raw,box,sl,keep,
         polygon=tuple((x-box[1].start,y-box[0].start) for x,y in q)
         write=np.zeros(raw.shape,'f')
         write[keep]=(cov[keep]>weights[sl])&poly.raster(r.outline(),sl)
+        owned=write
         from rim_geometry import Contour
         contour=Contour(raw.shape,valid,None,grid,polygon,dist)
         if active and report.get('v2_algorithm'):
@@ -209,7 +211,7 @@ def _grid_tile(gray,r,ref,q,patch,alpha,step,report,grid,raw,box,sl,keep,
         if flat:
             if write.any():
                 from flat_restore import refine
-                fixed=refine(raw,fixed,cov,dist,alpha,report,write)
+                fixed=refine(raw,fixed,cov,dist,alpha,report,write,contour=contour)
             return fixed[keep],cov[keep]
         reference=fixed
         if active:
@@ -226,10 +228,17 @@ def _grid_tile(gray,r,ref,q,patch,alpha,step,report,grid,raw,box,sl,keep,
                 if grid is None:
                     fixed=tone_edges(reference,fixed,cov,contour,report,write)
                 fixed=remaining_edges(raw,reference,fixed,cov,contour,grid,report,write)
+            if modified and report.get('v2_algorithm')==surfaces.GRID:
+                import rim_local
+                fixed=audit.apply('rim_local',rim_local.correct,reference,fixed,cov,write>0,
+                                  contour,grid,report,raw,edge_candidates,recheck=True,alpha=alpha)
+        if active and contour.responses is not None:
+            import side_response
+            fixed=audit.apply('side_response',side_response.finish,fixed,cov,contour,owned,report)
     return fixed[keep],cov[keep]
 
 
-def commit(src,gray,result,weights,r,patch,alpha,step,report,cleanup=0,grid=None):
+def commit(src,gray,result,weights,r,patch,alpha,step,report,cleanup=0,grid=None,*,edge_candidates=()):
     modified=changed(r)
     if not modified and patch is not None:
         _write(src,gray,result,weights,r,*patch)
@@ -237,7 +246,6 @@ def commit(src,gray,result,weights,r,patch,alpha,step,report,cleanup=0,grid=None
     ref=tuple(tuple(r.point(a,b)) for a,b in ((-1,-1),(1,-1),(1,1),(-1,1)))
     q=simplified(r.inner_vertices) if modified else ref
     if modified:report.update(inner_points=len(r.inner_vertices),inner_polygon=True,contour_pixels=0)
-    import surfaces
     use_rim=alpha>0 and (report.get('v2_algorithm') in ('flat',surfaces.GRID) or (
              report.get('surface_requested')==surfaces.GRID and report.get('block_type_used')=='uniform'))
     if use_rim and modified:
@@ -257,7 +265,7 @@ def commit(src,gray,result,weights,r,patch,alpha,step,report,cleanup=0,grid=None
             # 实际内框的反算在此完成。带上下文的分块进入原有分段及同相位修正，
             # 只提交当前块，避免在前面的参考矩形上先修一次。
             fixed,cov=_grid_tile(gray,r,ref,q,patch,alpha,step,report,grid,raw,box,sl,keep,
-                                 dist,mask,normals,weights,modified,initial)
+                                 dist,mask,normals,weights,modified,initial,edge_candidates)
         elif patch is None:
             # 超大选区沿用分块反算，仍按实际边界裁剪。
             y,x=np.ogrid[sl]

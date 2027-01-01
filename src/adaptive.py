@@ -157,4 +157,3 @@ def extend(im, active, pending, trace, make_region):
     remaining = tuple((r, why) for r, why in pending
                       if not any(guard.same_patch(r, x) or guard.end_fragment(r, x) for x in added))
     return active+tuple(added), remaining
-

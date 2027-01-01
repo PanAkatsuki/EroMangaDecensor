@@ -11,13 +11,23 @@ from local_screen import _gap
 from weak_screen import WeakVotes
 
 
-def eligible(frame):
-    # A full-size phase check needs at least 96 samples after rim exclusion.
+def _bounded(frame):
     # Existing primary grids, larger boxes and edited inner polygons stay out.
     sides=frame.bar[3:]
     return (frame.mode==surfaces.GRID and frame.uniform and not frame.modified
             and frame.grid is None and min(sides)>=6.5 and max(sides)<=28.
-            and thin_strip.capacity(sides,2.5)<96. and thin_strip.capacity(sides,1.)>=32.)
+            and thin_strip.capacity(sides,1.)>=32.)
+
+
+def eligible(frame):
+    # Preserve the full-lattice fallback for boxes lacking a 96-sample core.
+    return _bounded(frame) and thin_strip.capacity(frame.bar[3:],2.5)<96.
+
+
+def can_search(frame):
+    # A slightly larger box may have enough samples but no page frequency.
+    # In V2 it may search for a candidate for the local retry only.
+    return _bounded(frame) if frame.v2 else eligible(frame)
 
 
 def _propose(hp,valid,depth,sides,grids):
@@ -69,18 +79,23 @@ def _budget(sides,p):
     return margin,middle,n,m
 
 
-def verify(frame,depth,inside,outer,grids):
-    from phase_match import _agrees
+def candidate(frame,depth,grids):
     raw=np.ascontiguousarray(frame.raw,dtype='f')
     hp=raw-cv2.GaussianBlur(raw,(0,0),1.25)
     valid=np.zeros(raw.shape,bool)
     valid[frame.keep]=True
-    sides=frame.bar[3:]
-    fit=_propose(hp,valid,depth,sides,grids)
+    fit=_propose(hp,valid,depth,frame.bar[3:],grids)
     if fit is None:
         audit.reason('verify','small_missing')
+    return fit,raw,hp
+
+
+def verify(frame,depth,inside,outer,grids,*,retry=None):
+    from phase_match import _agrees
+    fit,raw,hp=candidate(frame,depth,grids)
+    if fit is None:
         return
-    budget=_budget(sides,fit.period)
+    budget=_budget(frame.bar[3:],fit.period)
     margin,_,n,_=budget
     # The inner high-pass must not sample the exterior. In particular a
     # blank core surrounded by a regular screen must stay blank.
@@ -89,6 +104,9 @@ def verify(frame,depth,inside,outer,grids):
     mean=cv2.GaussianBlur(raw*core,(0,0),1.25)/np.maximum(mass,1.e-6)
     hp[inside]=(raw-mean)[inside]
     if not _agrees(np.clip(hp,-8.,8.),depth,inside,outer,fit,small_budget=budget):
+        if retry is not None:
+            retry.append(fit)
+            return
         audit.reason('verify','phase_mismatch')
         return
     return fit,margin,n

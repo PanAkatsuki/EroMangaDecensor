@@ -71,4 +71,3 @@ for e in range(epochs):
         np.savez(dest/'strokes.npz',**params)
     if e%3==0 or e==epochs-1:
         print('epoch',e+1,'mae',round(float(score),4),'seconds',round(time.perf_counter()-start,2),flush=True)
-

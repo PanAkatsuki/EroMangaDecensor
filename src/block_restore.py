@@ -30,6 +30,9 @@ def uniform(frame):
     # 有可靠网格时保留按网纹校准曝光与柔边的能力。
     r = frame.box
     seed = small_tone.fallback(frame)
+    if frame.v2 and frame.mode=='flat':
+        import flat_meter
+        seed=flat_meter.check(frame,seed)
     if frame.balanced:
         import inner_tone, surfaces
         keep = frame.keep if frame.mode==surfaces.GRID and not inner_tone.changed(r) else None
@@ -40,11 +43,21 @@ def uniform(frame):
         if samples:
             block.edge_prior = samples[0]
         return block
-    params=[]
-    result=engine55.solve(frame.raw, frame.bar, seed, r.override,
-                          frame.integer_step, getattr(r, 'fine', True), frame.report,
-                          edge_params=params)
-    return Inversion(*result,edge_params=tuple(params))
+    def invert(override):
+        params=[]
+        result=engine55.solve(frame.raw, frame.bar, seed, override,
+                              frame.integer_step, getattr(r, 'fine', True), frame.report,
+                              edge_params=params)
+        return Inversion(*result,edge_params=tuple(params))
+
+    block=invert(r.override)
+    if frame.v2 and frame.mode=='flat' and r.override is None:
+        import flat_feedback
+        revised=flat_feedback.calibrate(frame, block)
+        if revised != block.opacity:
+            # Repeat the inverse from the source. Never scale clipped pixels.
+            block=invert(revised)
+    return block
 
 
 def edged(frame):

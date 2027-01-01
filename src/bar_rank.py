@@ -149,4 +149,3 @@ def link_parts(rows,gray):
             break
         else:linked.append(z)
     return linked
-

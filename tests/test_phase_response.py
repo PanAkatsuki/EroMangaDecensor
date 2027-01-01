@@ -1,5 +1,6 @@
 """Synthetic signed fringe, contrast and transmission controls for adaptive halftones."""
 from types import SimpleNamespace
+from restoration.strategy import ScreenState
 from unittest.mock import patch
 
 import cv2
@@ -117,7 +118,7 @@ def test_late():
     earlier=data.copy()
     earlier[locked]+=3.
     block=SimpleNamespace(pixels=earlier,coverage=mask,opacity=box.override)
-    f=SimpleNamespace(report={},grid=None,verified_grid=grid,rim_contour=None,
+    f=SimpleNamespace(report={},grid=None,verified_grid=grid,rim_contour=None,screen=ScreenState(),
                       raw=data,bar=box.rect(),keep=np.s_[:,:],writable=lambda c:write)
     actual=finish_restore.final_edges(f,block,data,mask,[])
     assert f.report['phase_edge_up'] and f.report['phase_edge_down']

@@ -89,4 +89,3 @@ if __name__=='__main__':
     with tempfile.TemporaryDirectory() as directory:
         os.environ['MANGADECENSOR_PREFS_DIR']=directory+'/prefs'
         test(Path(directory),Path(sys.argv[1]).resolve() if len(sys.argv)>1 else None)
-

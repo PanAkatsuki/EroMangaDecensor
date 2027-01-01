@@ -64,4 +64,3 @@ def run():
         raise AssertionError(q)
     print('concavity, outer clipping, opacity, winding, modes and malformed input OK',flush=True)
 if __name__=='__main__':run()
-

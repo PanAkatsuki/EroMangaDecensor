@@ -90,4 +90,3 @@ def bridge(data,sides,normals,protected,report):
             out[iy,ix]-=correction
     report['matched_gaps']=count
     return out.clip(0,255)
-

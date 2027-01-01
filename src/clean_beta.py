@@ -4,7 +4,7 @@ from ui_locale import tr
 import algorithms
 import app_info as product
 import sys,math,argparse,json,time,threading,queue
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 try:
     import numpy as np
@@ -16,6 +16,7 @@ import repair
 import surfaces
 import brand as branding
 import help_dialog
+from multi_select import Selection
 import pixel_inspector
 import language_menu
 import bookmode, edge_clean, angle_step, frame_edit as frames
@@ -24,225 +25,7 @@ import polyshape as poly
 from export_format import DEFAULT, OPTIONS, result_name, write_image
 
 
-@dataclass(frozen=True)
-class Region:
-    x:float
-    y:float
-    w:float
-    h:float
-    angle:float=0.
-    estimate:float|None=None
-    override:float|None=None
-    score:float|None=None
-    origin:str='manual'
-    fine:bool=True
-    edge_strength:int=100
-    vertices:tuple=()
-    margin:float=poly.MARGIN
-    previous_margin:float|None=None
-    blend_strength:int=100
-    line_strength:int=100
-    method:str="local"
-    independent:bool=False
-    inner_vertices:tuple=()
-    surface_override:str|None=None
-    block_type_override:str|None=None
-    book_color:bool=False
-    color_override:bool|None=None
-
-    @property
-    def color_page(self):
-        return self.book_color if self.color_override is None else self.color_override
-
-    def outline(self):
-        if self.vertices:return self.vertices
-        u,v=self.axes()
-        a,b=u*(self.w/2+self.margin),v*(self.h/2+self.margin)
-        c=self.center()
-        return tuple(tuple(map(float,p)) for p in (c-a-b,c+a-b,c+a+b,c-a+b))
-
-    def reshape(self,points):
-        return replace(self,vertices=tuple((float(x),float(y)) for x,y in points))
-
-    def span(self):
-        q=np.asarray(self.outline())
-        return q.min(0),q.max(0)
-
-
-    @classmethod
-    def detected(cls,b):
-        c,u,v,w,h,score,alpha,_=b
-        return cls(float(c[0]),float(c[1]),float(w),float(h),math.degrees(math.atan2(u[1],u[0])),
-                   float(alpha),None,float(score),'detected')
-
-    def axes(self):
-        a=math.radians(self.angle)
-        c,s=math.cos(a),math.sin(a)
-        return np.array([c,s]),np.array([-s,c])
-
-    def extent(self):
-        u,v=self.axes()
-        return (.5*self.w)*abs(u)+(.5*self.h)*abs(v)
-
-    def center(self):
-        return np.array([self.x,self.y],float)
-
-    def box(self):
-        u,v=self.axes()
-        return (self.center(),u,v,self.w,self.h,self.score,self.override if self.override is not None else self.estimate,None)
-
-    def rect(self):
-        u,v=self.axes()
-        p=self.center()-.5*(self.w*u+self.h*v)
-        return (float(p[0]),float(p[1]),self.angle,self.w,self.h)
-
-    def point(self,s,t):
-        u,v=self.axes()
-        return self.center()+.5*(s*self.w*u+t*self.h*v)
-
-    def local(self,p):
-        d=p-self.center()
-        return np.array([d@a for a in self.axes()])
-
-    def inside(self,p,slop=0):
-        if self.vertices:
-            return poly.contains(self.vertices,*p) or (slop>0 and any(
-                math.dist(p,poly.project(p,a,b))<=slop for a,b in poly.edges(self.vertices)))
-        a,b=abs(self.local(p))
-        return a<=self.w/2+self.margin+slop and b<=self.h/2+self.margin+slop
-
-    def move(self,center,size):
-        # 保留已经在画布外的部分，移动时不让边缘处的选区突然跳动。
-        low,high=self.span()
-        shift=np.clip(center-self.center(),np.minimum(0.,-low),np.maximum(0.,size-high))
-        c=np.clip(self.center()+shift,0.,size)
-        return self.adjust(x=float(c[0]),y=float(c[1]))
-
-    def adjust(self,**kw):
-        r=replace(self,estimate=None,score=None,origin='edited' if self.origin!='manual' else 'manual',**kw)
-        if self.vertices or self.inner_vertices:
-            a=math.radians(r.angle-self.angle)
-            c,s=math.cos(a),math.sin(a)
-            def transform(points):
-                if not points:return ()
-                q=(np.asarray(points)-self.center())@np.array([[c,s],[-s,c]])+r.center()
-                return tuple((float(x),float(y)) for x,y in q)
-            r=replace(r,vertices=transform(self.vertices),inner_vertices=transform(self.inner_vertices))
-        return r
-
-    def resize(self,s,t,p):
-        # 固定与把手相对的边或角，用矩形自己的坐标轴运算。
-        anchor=self.point(-s,-t)
-        u,v=self.axes()
-        vec=p-anchor
-        w=max(3.,float(s*(vec@u))) if s else self.w
-        h=max(3.,float(t*(vec@v))) if t else self.h
-        c=anchor+.5*(s*w*u+t*h*v)
-        return self.adjust(x=float(c[0]),y=float(c[1]),w=w,h=h)
-
-    def json(self,k,info):
-        return {'id':k,'source':self.origin,'score':self.score,'center_xy':[self.x,self.y],
-                'length_px':self.w,'width_px':self.h,'angle_deg_clockwise':self.angle,
-                'shape':'polygon' if self.vertices else 'rectangle','independent_frames':self.independent,
-                'inner_vertices_xy':self.inner_vertices,'corners_xy':self.outline(),'vertices_xy':self.vertices,'margin_px':self.margin,
-                'previous_margin_px':self.previous_margin,'detail_level':self.blend_strength,'line_level':self.line_strength,'recovery_method':self.method,
-                'rect_xy_angle_length_width':self.rect(),'opacity_estimate':self.estimate,
-                'surface_override':self.surface_override,'block_type_override':self.block_type_override,
-                'color_override':self.color_override,'color_page':self.color_page,'opacity_override':self.override,'fine_enabled':self.fine,'edge_strength':self.edge_strength,**info}
-
-
-def book_default(im,regions):
-    return regions[0].book_color if regions else bool(im and im.info.get('md_book_color',False))
-
-
-def load_marks(path,size):
-    return decode_marks(json.loads(Path(path).read_text(encoding='utf-8-sig')),size)
-
-
-def decode_marks(doc,size,key='detections'):
-    if tuple(doc.get('image_size_wh',()))!=tuple(size):
-        raise ValueError(tr('标注与当前原图尺寸不一致。'))
-    items=[]
-    for a in doc[key]:
-        x,y=map(float,a['center_xy'])
-        w,h,angle=float(a['length_px']),float(a['width_px']),float(a['angle_deg_clockwise'])
-        est,override,score=a.get('opacity_estimate'),a.get('opacity_override'),a.get('score')
-        if not (np.isfinite([x,y,w,h,angle]).all() and 0<=x<=size[0] and 0<=y<=size[1]
-                and 1<=min(w,h) and max(w,h)<=math.hypot(*size)+1
-                and all(f is None or 0<=f<=1 for f in (est,override,score))
-                and (override is None or override<=.95)):
-            raise ValueError(tr('标注的坐标或不透明度超出范围。'))
-        fine=a.get('fine_enabled',True)
-        if not isinstance(fine,bool):
-            raise ValueError(tr('标注中的斜纹微调设置无效。'))
-        strength=a.get('edge_strength',100)
-        if type(strength)!=int or not 0<=strength<=100:
-            raise ValueError(tr('边缘强度应在 0 至 100 之间。'))
-        margin=float(a.get('margin_px',poly.MARGIN))
-        legacy=a.get('previous_margin_px')
-        if legacy is not None:
-            legacy=float(legacy)
-            if not 0<=legacy<=min(margin,poly.MARGIN):raise ValueError(tr('原柔边宽度无效。'))
-        line_level=a.get('line_level',100)
-        if type(line_level)!=int or not 0<=line_level<=100:raise ValueError(tr('线稿增强强度应在 0 至 100 之间。'))
-        level=a.get('detail_level',100)
-        if type(level)!=int or not 0<=level<=100:raise ValueError(tr('精修强度应在 0 至 100 之间。'))
-        vertices=tuple((float(u),float(v)) for u,v in a.get('vertices_xy',()))
-        if not 0<=margin<=poly.MAX_RIM or (a.get('shape')=='polygon' and not vertices):
-            raise ValueError(tr('标注中缺少多边形顶点或边界参数无效。'))
-        if vertices and (not np.isfinite(vertices).all() or np.max(np.abs(vertices))>4*max(size)+16
-                         or not poly.usable(vertices,size)):
-            raise ValueError(tr('轮廓无效。请检查顶点、交叉边或选区是否完全位于图外。'))
-        method=a.get('recovery_method','local')
-        if method=='local' and product.legacy_13(doc) and 'opacity_used' in a:
-            method='v13'
-        if method not in METHODS:raise ValueError(tr('无法识别修复模式。'))
-        independent=a.get('independent_frames',False)
-        if type(independent)!=bool or (independent and not vertices):
-            raise ValueError(tr('独立内外框的标注不完整。'))
-        inside=tuple((float(u),float(v)) for u,v in a.get('inner_vertices_xy',()))
-        if inside and (not independent or not np.isfinite(inside).all() or np.max(np.abs(inside))>4*max(size)+16
-                       or not poly.usable(inside,size)):
-            raise ValueError(tr('内框多边形无效，请检查交叉边、顶点或图像范围。'))
-        local_surface=a.get('surface_override')
-        if local_surface is not None:surfaces.check(local_surface)
-        local_type=a.get('block_type_override')
-        if local_type is not None:bookmode.check(local_type)
-        default=bookmode.check_color(doc.get('book_color',False))
-        if 'color_override' in a or 'book_color' in doc:
-            color=a.get('color_override')
-            if color is not None:bookmode.check_color(color)
-        else:
-            # v1.20 的彩色为主动开启，旧黑白页跟随整本。
-            color=True if bookmode.check_color(doc.get('color_page',a.get('color_page',False))) else None
-        item=Region(x,y,w,h,angle,est,override,score,a.get('source','detected'),fine,strength,vertices,margin,legacy,level,line_level,method,independent,inside,
-                    surface_override=local_surface,block_type_override=local_type,book_color=default,color_override=color)
-        if 'plan_override' in a:
-            item=algorithms.set_override(item,a['plan_override'])
-        elif 'surface' in doc and color is False and local_surface is None:
-            # This v1 box explicitly opted out of color. Resolve the *old*
-            # book's monochrome surface before adopting a new book default.
-            item=algorithms.normalize(item,doc['surface'])
-        items.append(item)
-    return tuple(items)
-
-
-def held_from(doc,size):
-    if not doc.get('withheld'):
-        return ()
-    return tuple((r,str(raw.get('reason',tr('需人工确认')))[:40]) for r,raw in
-                 zip(decode_marks(doc,size,'withheld'),doc['withheld']))
-
-
-def available(withheld, regions):
-    # 已转入正式列表或在原位置重新校正的候选无须重复加入。
-    def equivalent(a,b):
-        if abs((a.angle-b.angle+90)%180-90)>8:
-            return False
-        if not (.8 < a.w/b.w < 1.25 and .8 < a.h/b.h < 1.25):
-            return False
-        return math.hypot(a.x-b.x,a.y-b.y) <= max(1,.22*a.h)
-    return tuple((r,note) for r,note in withheld if not any(equivalent(r,b) for b in regions))
+from region_model import Region, book_default, load_marks, decode_marks, held_from, available
 
 
 def prepare(path,marks=None):
@@ -507,22 +290,15 @@ def cli():
 
 import tkinter as tk
 from tkinter import filedialog,messagebox
-from PIL import ImageTk
 
-BG='#10161d'
-PANEL='#19232e'
-INK='#eaf1f6'
-MUTED='#a7b8c9'
-MINT='#79e4ce'
-WARN='#ffbd69'
-GOLD='#ffe370'
-BASE='#2b3c4d'
-FONT='Microsoft YaHei UI' if sys.platform=='win32' else 'TkDefaultFont'
-
+from editor_ui.theme import BG, PANEL, INK, MUTED, MINT, WARN, GOLD, BASE, FONT
+from editor_ui.workspace import Workspace
+from editor_ui.selection import SelectionSummary
+from editor_ui.viewport import Viewport
 
 from autosave import AutoSave
 
-class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
+class Editor(Workspace,SelectionSummary,Viewport,Selection,AutoSave,angle_step.AngleStep,frames.FrameEdit):
     def __init__(self,root,fmt=DEFAULT,block_type=None,scanner=None,clean_strength=None,surface=None):
         self.initial_surface=None if surface is None else (surfaces.DEFAULT if surface==algorithms.COLOR else surfaces.current(surface))
         self.surface=self.initial_surface or surfaces.DEFAULT
@@ -587,259 +363,8 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         self.page_hash=None
         self.saved_visits={}
 
-        header=tk.Frame(root,bg=BG)
-        header.pack(fill='x',padx=16,pady=(7,5))
-        brand=tk.Canvas(header,width=33,height=33,bg=BG,bd=0,highlightthickness=0)
-        brand.pack(side='left',padx=(0,7))
-        branding.draw(brand)
-        self.brand_label=self.text(header,product.NAME,15,INK,True)
-        self.brand_label.pack(side='left')
-        self.help_button=tk.Button(header,text=product.VERSION+tr('  ·  帮助 F1'),command=self.show_help,
-            bg=BG,fg=MINT,activebackground=PANEL,activeforeground=MINT,highlightthickness=0,
-            bd=0,font=(FONT,-13,'bold'),relief='flat',padx=4,pady=5,cursor='hand2')
-        self.help_button.pack(side='left',padx=(4,7))
-        language_menu.add(self,header,FONT)
-        self.btn(header,'export',tr('导出图片'),self.export,side='right',style='accent')
-        self.formats={}
-        format_bar=tk.Frame(header,bg='#263444',padx=2,pady=2)
-        format_bar.pack(side='right',padx=(7,9))
-        for key,label in OPTIONS.items():
-            b=tk.Button(format_bar,text=label,command=lambda k=key:self.choose_format(k),
-                font=(FONT,-13,'bold'),pady=5,padx=9,relief='flat',bd=0,highlightthickness=0,
-                fg=MUTED,activeforeground=BG,activebackground=MINT,cursor='hand2',takefocus=0)
-            b.pack(side='left')
-            self.formats[key]=b
-        self.btn(header,'batch',tr('漫画管理'),self.batch,side='right')
-        self.btn(header,'import',tr('导入标注'),self.import_marks,side='right')
-        self.btn(header,'open',tr('打开图片'),self.open,side='right')
-        self.btn(header,'book',tr('打开漫画'),self.open_book,side='right')
-        def resize_header(event):
-            small=event.width<1040 or float(header.tk.call('tk','scaling'))>1.65
-            tight=event.width<1050
-            self.brand_label.config(text='EMD' if tight else product.NAME,font=(FONT,-18 if small else -21,'bold'))
-            for key,button in self.formats.items():
-                button.config(text='WebP' if tight and key=='webp' else OPTIONS[key],padx=5 if tight else 9)
-            self.help_button.config(text=product.VERSION+(' · F1' if small else tr('  ·  帮助 F1')))
-            for b in self.buttons.values():
-                if b.master is header:b.config(padx=4 if tight else 7 if small else 10,font=(FONT,-13 if tight else -14 if small else -15))
-        header.bind('<Configure>',resize_header)
-        self.filename=self.text(header,'',9,MUTED)
-        self.filename.pack(side='left',padx=14)
-        footer=tk.Frame(root,bg=BG)
-        footer.pack(side='bottom',fill='x',padx=16,pady=(5,9))
-        self.save_badge=self.text(footer,'',9,MINT,True)
-        self.save_badge.pack(side='right',padx=(10,0))
-        self.status=self.text(footer,tr('Ctrl+L 打开漫画文件夹，Ctrl+O 打开单页。修改选框后自动保存标注。'),9,MUTED,anchor='w')
-        self.scale_info=self.text(footer,'',9,MINT)
-        self.scale_info.pack(side='right',padx=4)
-        self.status.pack(side='left',fill='x',expand=True)
-        toolbar=tk.Frame(root,bg=BG)
-        toolbar.pack(fill='x',padx=13,pady=(0,5))
-        self.btn(toolbar,'edit',tr('双栏编辑'),lambda:self.switch('edit'))
-        self.btn(toolbar,'original',tr('原图'),lambda:self.switch('original'))
-        self.btn(toolbar,'fixed',tr('单图预览'),lambda:self.preview(False))
-        self.btn(toolbar,'compare',tr('对比'),lambda:self.preview(True))
-        tk.Frame(toolbar,bg='#465260',width=1,height=21).pack(side='left',padx=8)
-        self.btn(toolbar,'add',tr('新增框 N'),self.toggle_draw)
-        self.btn(toolbar,'duplicate',tr('复制框')+' Ctrl+D',self.duplicate)
-        self.btn(toolbar,'delete',tr('删除 Del'),self.delete,style='delete')
-        self.btn(toolbar,'undo',tr('撤销'),lambda:self.history(False))
-        self.btn(toolbar,'redo',tr('重做'),lambda:self.history(True))
-        self.btn(toolbar,'fit',tr('整页'),self.fit,side='right')
-        self.btn(toolbar,'plus','＋',lambda:self.magnify(1.3),side='right')
-        self.btn(toolbar,'actual','100%',self.actual_size,side='right')
-        self.btn(toolbar,'minus','－',lambda:self.magnify(1/1.3),side='right')
-
-        pager=tk.Frame(toolbar,bg=BG)
-        pager.pack(side='left',expand=True)
-        self.btn(pager,'prev_page',tr('上一页'),lambda:self.turn_page(-1))
-        self.page_count=self.text(pager,'— / —',9,MUTED,True)
-        self.page_count.pack(side='left',padx=5)
-        self.btn(pager,'next_page',tr('下一页'),lambda:self.turn_page(1))
-        def toolbar_size(event):
-            # Windows 的字号会跟随 DPI 放大，窄窗口中按可用宽度给工具栏字号设置上限。
-            scale=float(toolbar.tk.call('tk','scaling'))
-            font_px=min(round(10*scale),max(12,min(15,(event.width-280)//65)))
-            compact=event.width<1130 or 10*scale>font_px+1
-            self.buttons['duplicate'].config(text=tr('复制框')+('' if event.width<1130 else ' Ctrl+D'))
-            self.page_count.config(font=(FONT,-min(font_px,round(9*scale)),'bold'))
-            for b in self.buttons.values():
-                if b.master in (toolbar,pager):
-                    b.config(padx=(3 if event.width<980 else 6) if compact else 9,font=(FONT,-font_px))
-        toolbar.bind('<Configure>',toolbar_size)
-
-        from typebar import AlgorithmBar
-        self.typebar=AlgorithmBar(root,self.choose_surface)
-        self.typebar.pack(fill='x',padx=15,pady=(0,7))
-        body=tk.Frame(root,bg=BG)
-        body.pack(fill='both',expand=True,padx=15)
-        side=tk.Frame(body,bg=PANEL,width=285)
-        side.pack(side='right',fill='y',padx=(10,0))
-        side.pack_propagate(False)
-        self.stage=tk.Frame(body,bg=BG)
-        self.stage.pack(fill='both',expand=True)
-        self.stage.rowconfigure(0,weight=1)
-        self.stage.columnconfigure(0,weight=1,uniform='views')
-        self.stage.columnconfigure(1,weight=1,uniform='views')
-        self.panes=[]
-        self.titles=[]
-        self.notes=[]
-        canvases=[]
-        for i,(title,tint) in enumerate(((tr('编辑框'),GOLD),(tr('修复预览'),MINT))):
-            pane=tk.Frame(self.stage,bg=PANEL,bd=0)
-            self.panes.append(pane)
-            top=tk.Frame(pane,bg='#202e3b',height=32)
-            top.pack(fill='x')
-            top.pack_propagate(False)
-            tk.Frame(top,bg=tint,width=3).pack(side='left',fill='y',padx=(0,8))
-            label=self.text(top,title,10,tint,True)
-            label.pack(side='left')
-            self.titles.append(label)
-            if i==0:
-                self.btn(top,'scan_page',tr('自动选框  A'),
-                         self.auto_select,style='accent')
-                self.buttons['scan_page'].configure(padx=7,pady=2,font=(FONT,-12,'bold'))
-            else:
-                self.method_label=tk.Label(top,bg='#214846',fg=MINT,padx=7,pady=2,
-                                           bd=0,font=(FONT,-12,'bold'),takefocus=0)
-                self.method_label.pack(side='left',padx=7)
-            state=self.text(top,'',9,MUTED)
-            state.pack(side='right',padx=9)
-            self.notes.append(state)
-            c=tk.Canvas(pane,bg='#0b1118',bd=0,highlightthickness=0,takefocus=1,width=8,height=8)
-            c.pack(fill='both',expand=True)
-            canvases.append(c)
-        self.canvas,self.right_canvas=canvases
-        self.layout()
-        section=tk.Frame(side,bg=PANEL)
-        section.pack(fill='x',padx=10,pady=(10,4))
-        self.heading=self.text(section,tr('选区'),10,INK,True)
-        self.heading.pack(side='left')
-        self.btn(section,'clear_page',tr('清空本页'),self.clear_page,
-                 side='right',style='delete').config(padx=3,pady=4,font=(FONT,-12,'bold'))
-        self.btn(section,'inspect',tr('像素诊断'),lambda:pixel_inspector.show(self,FONT),
-                 side='right').config(padx=3,pady=4,font=(FONT,-12,'bold'))
-        local=tk.Frame(side,bg=PANEL)
-        local.pack(fill='x',padx=5,pady=(0,4))
-        self.text(local,tr('本框'),9,INK,True).pack(side='left',padx=(0,2))
-        self.btn(local,'fine',tr('恢复算法 ▾'),self.region_surfaces)
-        self.buttons['fine'].pack_configure(expand=True,fill='x',padx=5)
-        self.buttons['fine'].config(padx=5,pady=4,font=(FONT,-13))
-        self.held_bar=tk.Frame(side,bg=PANEL)
-        self.held_bar.pack(fill='x',padx=10)
-        self.held_button=tk.Button(self.held_bar,command=self.review_held,bd=0,pady=4,relief='flat',
-            bg='#293744',fg=WARN,activebackground=MINT,activeforeground=BG,
-            font=(FONT,9),cursor='hand2',anchor='w')
-        self.fine_hint=self.text(side,tr('按 A 自动选框，按 N 手绘'),9,MUTED)
-        self.fine_hint.pack(anchor='w',padx=13,pady=(0,5))
-        self.frame_toolbar(side,FONT)
-        tools=tk.Frame(side,bg=PANEL)
-        tools.pack(side='bottom',fill='x',padx=12,pady=(3,10))
-        tk.Frame(tools,bg='#344455',height=1).pack(fill='x',pady=(0,6))
-        info_row=tk.Frame(tools,bg=PANEL)
-        info_row.pack(fill='x')
-        self.btn(info_row,'step',tr('步长 ▾'),self.step_menu,side='right').configure(padx=4,pady=5,font=(FONT,-12))
-        self.readout=self.text(info_row,tr('未选择区域'),10,INK,False,height=2,justify='left',anchor='w')
-        self.readout.pack(fill='x')
-        row=tk.Frame(tools,bg=PANEL)
-        row.pack(fill='x',pady=(7,5))
-        self.btn(row,'snap',tr('贴合边缘'),self.snap_selected)
-        self.btn(row,'reset',tr('还原矩形'),self.reset_shape)
-        self.btn(row,'left','−1°',lambda:self.turn(-self.turn_step))
-        self.btn(row,'right','＋1°',lambda:self.turn(self.turn_step))
-        for name in ('snap','reset','left','right'):
-            self.buttons[name].configure(padx=3,font=(FONT,-12))
-            self.buttons[name].pack_configure(padx=2)
-        self.set_step(angle_step.read(),persist=False)
-        ar=tk.Frame(tools,bg=PANEL)
-        ar.pack(fill='x',pady=(3,0))
-        self.alpha_text=self.text(ar,tr('不透明度'),9,MINT,True)
-        self.alpha_text.pack(side='left')
-        self.btn(ar,'auto',tr('自动'),lambda:self.opacity(None),side='right')
-        self.alpha=tk.DoubleVar(value=48.)
-        self.slider=tk.Scale(tools,variable=self.alpha,from_=0,to=95,resolution=.1,orient='horizontal',
-                showvalue=0,sliderlength=17,bg=PANEL,fg=INK,troughcolor='#324655',activebackground=MINT,
-                bd=0,highlightthickness=0,relief='flat',width=16,takefocus=1)
-        self.slider.configure(bg='#5aa99c',sliderrelief='flat')
-        self.slider.pack(fill='x',padx=2,pady=6)
-        self.alpha.trace_add('write',self.slider_change)
-        self.slider.bind('<ButtonPress-1>',self.slider_begin)
-        self.slider.bind('<ButtonRelease-1>',self.slider_end)
-        helptext=self.text(tools,tr('绿色虚线定位色块，黄线限制修复范围。\n双击当前边线加点，右键点方点删除。\n方向键微调，按住 Shift 每次移动 0.1 px。'),9,MUTED,justify='left')
-        self.helptext=helptext
-        def show_help(event):
-            # 小窗口也要容纳待定框、选区列表和三种编辑目标。
-            compact=event.height<490
-            if event.height<585:helptext.pack_forget()
-            elif not helptext.winfo_manager():helptext.pack(anchor='w',pady=(6,0))
-            target_row=self.targets['both'].master
-            if compact:self.fine_hint.pack_forget()
-            elif not self.fine_hint.winfo_manager():
-                self.fine_hint.pack(anchor='w',padx=13,pady=(0,5),before=target_row)
-            section.pack_configure(pady=(3,1) if compact else (10,4))
-            tools.pack_configure(pady=(1,4) if compact else (3,10))
-            row.pack_configure(pady=(2,1) if compact else (7,5))
-            self.slider.pack_configure(pady=2 if compact else 6)
-            self.buttons['auto'].config(pady=1 if compact else 5,font=(FONT,-12 if compact else -14))
-            for name in ('snap','reset','left','right'):
-                self.buttons[name].config(pady=3 if compact else 6)
-            for b in self.targets.values():b.config(pady=2 if compact else 4)
-        side.bind('<Configure>',show_help)
-
-        listing=tk.Frame(side,bg=PANEL)
-        listing.pack(fill='both',expand=True,padx=10,pady=(0,6))
-        scroll=tk.Scrollbar(listing,orient='vertical')
-        self.list=tk.Listbox(listing,bg=PANEL,fg=INK,bd=0,highlightthickness=0,activestyle='none',
-            selectbackground='#365267',selectforeground=INK,font=(FONT,-14),exportselection=False,
-            yscrollcommand=scroll.set)
-        scroll.config(command=self.list.yview)
-        scroll.pack(side='right',fill='y')
-        self.list.pack(side='left',fill='both',expand=True)
-        self.list.bind('<<ListboxSelect>>',self.from_list)
-        c=self.canvas
-        c.bind('<Configure>',self.configure)
-        c.bind('<ButtonPress-1>',self.down)
-        c.bind('<ButtonPress-2>',self.pan)
-        c.bind('<ButtonPress-3>',self.right_down)
-        c.bind('<Double-Button-1>',self.double)
-        for b in (1,2,3):
-            c.bind(f'<B{b}-Motion>',self.motion)
-            c.bind(f'<ButtonRelease-{b}>',self.up)
-        c.bind('<Motion>',self.hover)
-        c.bind('<MouseWheel>',lambda e:self.magnify(1.18 if e.delta>0 else 1/1.18,e))
-        c.bind('<Button-4>',lambda e:self.magnify(1.18,e))
-        c.bind('<Button-5>',lambda e:self.magnify(1/1.18,e))
-        rc=self.right_canvas
-        for button in (1,2,3):
-            rc.bind(f'<ButtonPress-{button}>',self.pan)
-            rc.bind(f'<B{button}-Motion>',self.motion)
-            rc.bind(f'<ButtonRelease-{button}>',self.up)
-        rc.bind('<MouseWheel>',lambda e:self.magnify(1.18 if e.delta>0 else 1/1.18,e))
-        rc.bind('<Button-4>',lambda e:self.magnify(1.18,e))
-        rc.bind('<Button-5>',lambda e:self.magnify(1/1.18,e))
-        # 在列表和滑块的默认按键处理前拦截翻页键，避免同时改变选框或不透明度。
-        for widget in (self.list,self.slider):
-            for sequence in ('<Prior>','<Next>'):
-                widget.bind(sequence,self.key)
-        root.bind('<KeyPress>',self.key)
-        root.bind('<KeyRelease-space>',self.release_space)
-        root.bind('<FocusOut>',self.release_space)
-        root.protocol('WM_DELETE_WINDOW',self.close)
+        self.build_workspace(root)
         self.rebuild()
-
-    @staticmethod
-    def text(parent,msg,size,fg=INK,bold=False,**kw):
-        return tk.Label(parent,text=msg,font=(FONT,-round(size*1.39),'bold' if bold else 'normal'),
-                        bg=parent['bg'],fg=fg,**kw)
-
-    def btn(self,parent,key,title,fn,side='left',style='plain'):
-        b=tk.Button(parent,text=title,command=fn,bd=0,relief='flat',highlightthickness=0,cursor='hand2',
-                    padx=10,pady=7,font=(FONT,-14),activebackground='#aef7e5',activeforeground='#132a30',
-                    disabledforeground='#8191a0')
-        b.pack(side=side,padx=3)
-        self.buttons[key]=b
-        b.style=style
-        return b
 
     def msg(self,text):
         self.status.config(text=text)
@@ -906,19 +431,25 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         from typebar import choice_menu,show_choices
         button=self.buttons['fine']
         selected=algorithms.override(self.regions[self.sel],self.surface)
+        mixed=self.mixed_algorithms()
         labels=algorithms.choices()
         menu=choice_menu(button)
-        menu.add_command(label=tr('第 {0} 个框 · ', f'{self.sel + 1}')+tr('恢复算法'),state='disabled')
+        count=len(self.selected_indices())
+        title=tr('已选 {0}',count)+' · ' if count>1 else tr('第 {0} 个框 · ', f'{self.sel + 1}')
+        menu.add_command(label=title+tr('恢复算法'),state='disabled')
         choices={None:tr('跟随整本（{0}）',labels[self.algorithm]),**labels}
         for value,name in choices.items():
-            mark='✓  ' if value==selected else '     '
+            mark='✓  ' if not mixed and value==selected else '     '
             menu.add_command(label=mark+name,command=lambda k=value:self.choose_region_surface(k))
         show_choices(button,menu)
 
     def choose_region_surface(self,value):
         if self.busy or not self.valid() or self.mode=='original':return
         if value is not None:value=algorithms.default(value)
-        self.change_one(algorithms.set_override(self.regions[self.sel],value),True)
+        self.update_selected(lambda r:algorithms.set_override(r,value))
+        if len(self.selected_indices())>1:
+            self.msg(tr('已更新所选 {0} 个框的恢复算法。',len(self.selected_indices())))
+            return
         self.msg(tr('本框恢复算法跟随整本。') if value is None else
                  tr('本框已固定使用 {0}，更改整本默认值不会影响此框。',algorithms.choices()[value]))
 
@@ -952,6 +483,7 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         self.sync_targets()
         draft=bool(self.batch_page and getattr(self.batch_page[0],'draft',False))
         self.typebar.sync(self.algorithm,self.busy,bool(self.batch_page) and not draft)
+        self.typebar.show_page(self.regions, self.surface)
         self.method_label.configure(text=self.current_preview_label())
         fmt=self.batch_page[0].fmt if self.batch_page else self.output_format.get()
         for key,button in self.formats.items():
@@ -965,6 +497,8 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             enabled=(not self.busy and (name in ('open','book','batch','import','step') or self.im is not None))
             if name in ('duplicate','delete','auto','left','right','snap','fine'):enabled&=self.valid() and self.mode!='original'
             if name=='clear_page':enabled &= bool(self.regions) and self.mode!='original'
+            if name=='select_all':enabled &= bool(self.regions) and self.mode!='original'
+            if name=='apply_page':enabled &= self.valid() and len(self.regions)>1 and self.mode!='original'
             if name=='inspect':enabled &= pixel_inspector.supported(self)
             if name=='reset':
                 r=self.regions[self.sel] if self.valid() else None
@@ -996,6 +530,7 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
                     selected=algorithms.override(region,self.surface) is not None
                     used=algorithms.choices()[algorithms.effective(region,self.surface)]
                     label=used if selected else tr('跟随整本（{0}）',used)
+                    if self.mixed_algorithms():label,selected=tr('多种恢复方式'),False
                 b.configure(text=label+' ▾')
             bg,fg=BASE,INK
             if b.style=='delete':bg,fg='#46303a','#ffb5bd'
@@ -1006,185 +541,6 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             b.config(state='normal' if enabled else 'disabled',fg=fg,bg=bg)
         self.slider.configure(state='normal' if not self.busy and self.mode!='original' and self.valid() else 'disabled')
         self.canvas.config(cursor='watch' if self.busy else ('crosshair' if self.draw else 'arrow'))
-
-    def rebuild(self):
-        self.list.delete(0,'end')
-        self.heading.config(text=tr('选区   {0}', f'{len(self.regions)}'))
-        n=len(available(self.withheld,self.regions))
-        if n:
-            self.held_button.configure(text=tr('  查看待定框  {0}   ·   未参与修复  ›', f'{n}'))
-            self.held_button.pack(fill='x',pady=(0,5))
-        else:
-            self.held_button.pack_forget()
-        if self.im:
-            self.list.insert('end',tr('  整页'))
-        for i,r in enumerate(self.regions):
-            origin={'flat':tr('浅底补检'),'manual':tr('手绘'),'edited':tr('已调整'),'snapped':tr('已贴合')}.get(r.origin,tr('自动'))
-            if r.origin=='adaptive':origin=tr('暗部补检')
-            elif r.origin=='tone_band':origin=tr('补检·复核')
-            elif r.score is not None and r.score<.80:origin=tr('优先复核')
-            if r.vertices:origin=tr('独立双框') if r.independent else tr('多边形')
-            suffix=tr('{0} 个顶点', f'{len(r.vertices)}') if r.vertices else f'{r.w:.0f} × {r.h:.0f}'
-            if r.inner_vertices:origin,suffix=tr('双多边形'),tr('内 {0} · 外 {1}', f'{len(r.inner_vertices)}', f'{len(r.vertices)}')
-            custom=algorithms.override(r,self.surface)
-            extra='  ·  '+algorithms.choices()[custom] if custom else ''
-            self.list.insert('end',f'  {i+1:02d}    {origin}     {suffix}'+extra)
-            self.list.itemconfig(i+1,fg=WARN if origin in (tr('优先复核'),tr('暗部补检'),tr('补检·复核')) else MINT)
-        self.select_ui()
-        self.refresh()
-        self.queue_live()
-
-    def select_ui(self):
-        self.list.selection_clear(0,'end')
-        if self.im:
-            i=self.sel+1 if self.valid() else 0
-            self.list.selection_set(i)
-            self.list.see(i)
-        self.controls()
-        self.describe()
-
-    def describe(self,override=None):
-        r=override if override is not None else (self.regions[self.sel] if self.valid() else None)
-        if r is None:
-            self.readout.config(text=tr('请双击色块内部补框\n也可以按 N 手绘选区'))
-            self.fine_hint.config(text=tr('按 A 自动选框，按 N 手绘'))
-            self.alpha_text.config(text=tr('不透明度'))
-            return
-        actual=None
-        if self.regions in self.results and self.valid():
-            actual=self.results[self.regions][1][self.sel]
-        requested=algorithms.effective(r,self.surface)
-        hint=algorithms.choices()[requested]
-        if actual and actual['opacity_used']==0:hint=tr('不透明度为零，保留原图')
-        elif actual and requested==algorithms.FLAT and (actual.get('flat_smooth_pixels') or actual.get('flat_paper_pixels')):
-            hint=tr('底色 {0} px · 白底 {1} px',actual.get('flat_smooth_pixels',0),actual.get('flat_paper_pixels',0))
-        elif actual and actual.get('edge_clean_pixels'):
-            hint=tr('边缘净化 · 已调整 {0} 个像素', f"{actual['edge_clean_pixels']}")
-        elif r.override is not None:hint=tr('反算 · 手动不透明度')
-        else:hint+=tr(' · 自动估计不透明度')
-        if self.mode=='edit' and self.target=='inner':hint=tr('内框 · 双击加点，右键删点') if r.inner_vertices else tr('内框 · 双击绿线加点，拖角点缩放')
-        elif self.mode=='edit' and self.target=='outer':hint=tr('外框 · 双击边线加点，右键删点')
-        if requested==algorithms.GRID:
-            if actual is None:hint=tr('网点 · 局部自适应')
-            elif actual['opacity_used']==0:hint=tr('不透明度为零，保留原图')
-            elif actual.get('phase_signed_windows'):
-                hint=tr('同相位边缘 · 提亮 {0} px · 压暗 {1} px',actual.get('phase_edge_up',0),actual.get('phase_edge_down',0))
-            elif actual.get('line_pixels'):
-                hint=tr('单向线纹 · {0} px · 调整 {1} 像素', f"{actual['line_period_px']:.3f}",actual['line_pixels'])
-            elif actual.get('dark_rim_pixels'):
-                hint=tr('未检出网点 · 局部深色边缘 {0} 像素' if actual['surface_used']=='flat'
-                        else '局部深色边缘 {0} 像素',f"{actual['dark_rim_pixels']:,}")
-            elif actual.get('balance_pixels'):
-                hint=tr('双向边缘 · 提亮 {0} · 压暗 {1}',actual['balance_up'],actual['balance_down'])
-            elif actual.get('tone_rim_pixels') and actual.get('surface_used')=='flat':
-                hint=tr('未检出网点 · 亮度边缘 {0} 像素',f"{actual['tone_rim_pixels']:,}")
-            elif actual.get('micro_phase_pixels'):
-                hint=tr('极小窄框 · {0} px · {1} 像素',f"{actual['period_px']:.3f}",f"{actual['micro_phase_pixels']:,}")
-            elif actual.get('phase_gap_pixels'):
-                hint=tr('局部复测 · {0}/{1} 区 · 补滤 {2} 像素',actual['phase_gap_regions'],
-                        actual['phase_gap_candidates'],f"{actual['phase_gap_pixels']:,}")
-            elif actual.get('secondary_phase_pixels'):
-                periods=' / '.join(f'{p:.3f}' for p in actual['screen_local_periods'])
-                hint=tr('分区 {0} px · 局部 {1} 像素',periods,f"{actual['secondary_phase_pixels']:,}")
-            elif actual.get('strip_phase_sections') and actual.get('phase_pixels'):
-                hint=tr('超窄框 · {0}/2 段 · {1} 像素',sum(actual['strip_phase_sections']),f"{actual['phase_pixels']:,}")
-            elif actual.get('small_grid_votes'):
-                hint=tr('小框复核 · {0} px · {1} 像素',f"{actual['period_px']:.3f}",f"{actual['phase_pixels']:,}")
-            elif actual.get('weak_local_votes'):
-                hint=tr('弱网点复核 · {0} px · {1} 像素',f"{actual['period_px']:.3f}",f"{actual['phase_pixels']:,}")
-            elif actual.get('phase_match_period_px'):
-                hint=tr('内外验证 {0} px · 调整 {1} 像素',f"{actual['period_px']:.3f}",f"{actual['phase_pixels']:,}")
-            elif actual.get('narrow_tone'):
-                hint=tr('窄框测光 · 白底 {0} 像素',actual.get('fallback_white_pixels',0))
-            elif actual.get('fallback_pixels'):
-                hint=tr('边缘 {0} · 白底 {1} · 散点 {2} 像素',actual['fallback_edge_pixels'],
-                        actual['fallback_white_pixels'],actual['fallback_speck_pixels'])
-            elif actual.get('verified_rim_sides'):
-                hint=tr('窄边复查 · {0} 条边 · {1} 像素',actual['verified_rim_sides'],actual['narrow_edge_pixels'])
-            elif actual.get('local_band_pixels'):
-                hint=tr('局部暗边 · {0} 条边 · {1} 像素',len(actual['local_band_sides']),f"{actual['local_band_pixels']:,}")
-            elif len(actual.get('strip_edge_sides',()))==1:
-                hint=tr('窄框 · 单边 {0} · 网点 {1} 像素', f"{actual.get('paired_rim_pixels',0):,}", f"{actual.get('strip_phase_pixels',0):,}")
-            elif actual.get('paired_rim_pixels') or actual.get('strip_phase_pixels'):
-                hint=tr('窄框 · 边缘 {0} · 网点 {1} 像素', f"{actual.get('paired_rim_pixels',0):,}", f"{actual.get('strip_phase_pixels',0):,}")
-            elif actual.get('near_corner_pixels'):
-                hint=tr('角部白底 · 修正 {0} 像素', f"{actual['near_corner_pixels']:,}")
-            elif actual.get('paper_halo_pixels'):
-                hint=tr('白底灰边 · 修正 {0} 像素', f"{actual['paper_halo_pixels']:,}")
-            elif actual.get('side_paper_pixels'):
-                hint=tr('局部白底 · 修正 {0} 像素', f"{actual['side_paper_pixels']:,}")
-            elif actual.get('corner_paper_pixels') and actual.get('phase_regular_pixels') and 'phase_regular_agreement' in actual:
-                hint=tr('角部白底 {0} · 自适应同相位', f"{actual['corner_paper_pixels']:,}")
-            elif actual.get('corner_paper_pixels'):
-                hint=tr('角部白底 · 修正 {0} 像素', f"{actual['corner_paper_pixels']:,}")
-            elif actual.get('phase_regular_pixels') and 'phase_regular_agreement' in actual:
-                hint=tr('自适应同相位滤波')
-            elif actual.get('near_phase_samples') and actual.get('phase_regular_pixels'):
-                hint=tr('近邻同相位 · 修正 {0} 像素', f"{actual['phase_regular_pixels']:,}")
-            elif actual.get('paper_edge_pixels'):
-                hint=tr('白底边缘 · 修正 {0} 像素', f"{actual['paper_edge_pixels']:,}")
-            elif actual.get('gradient_edge_pixels'):
-                hint=tr('渐变网点边缘 · 修正 {0} 像素', f"{actual['gradient_edge_pixels']:,}")
-            elif actual.get('narrow_edge_pixels'):
-                hint=tr('同相位边缘 · 窄暗带 {0} 像素', f"{actual['narrow_edge_pixels']:,}")
-            elif actual.get('pale_rim_pixels'):
-                hint=tr('浅网点边缘 · {0} 像素', f"{actual['pale_rim_pixels']:,}")
-            elif actual.get('white_pixels') and requested==surfaces.GRID:
-                label=tr('白区降噪') if actual.get('noisy_white_pixels') else tr('白区提亮')
-                hint=tr('{0} · 调整 {1} 个像素', f'{label}', f"{actual['white_pixels']:,}")
-            elif (requested==surfaces.GRID and actual.get('phase_edge_pixels')
-                  and actual.get('segment_pixels')):
-                hint=tr('分段 {0} · 同相位 {1} 像素', f"{actual['segment_pixels']:,}", f"{actual['phase_edge_pixels']:,}")
-            elif actual.get('phase_edge_pixels'):
-                hint=tr('同相位边缘 · 追加修正 {0} 个像素', f"{actual['phase_edge_pixels']:,}")
-            elif actual.get('segment_pixels'):
-                hint=tr('分段边缘 · 已调整 {0} 个像素', f"{actual['segment_pixels']:,}")
-            elif actual.get('white_pixels'):
-                hint=tr('白区已提亮 · 平均 +{0} 灰度', f"{actual['white_mean_lift']:.1f}")
-            elif actual.get('period_fallback'):hint=tr('未检出稳定网点，回退平涂')
-            elif len(actual.get('screen_local_periods',()))>1:hint=tr('局部周期 ')+ ' / '.join(f'{p:.2f}' for p in actual['screen_local_periods'])+' px'
-            elif actual.get('screen_route')=='local':hint=tr('局部网点 · 其余区域保留平涂')
-            elif actual.get('period_px'):
-                hint=tr('网点 · 实测 {0} px', f"{actual['period_px']:.3f}")
-                if actual.get('inverse_sides'):
-                    hint=tr('{0} px · 精细反算 {1} 条边', f"{actual['period_px']:.3f}", f"{actual['inverse_sides']}")
-                elif actual.get('tone_clip_pixels') or actual.get('tone_rim_pixels'):
-                    hint=tr('{0} px · 标准边缘', f"{actual['period_px']:.3f}")
-        if actual and actual.get('algorithm')=='simple':hint=tr('超大框 · 分块反算，不增强网点')
-        if r.color_page:
-            hint=tr('彩色 · 自动估计墨色和透明度')
-            if actual:
-                p=actual.get('period_px')
-                if actual.get('color_skip')=='large':hint=tr('选区过大，请拆成小框')
-                elif actual.get('color_skip'):hint=tr('参考不足，请手动调不透明度')
-                elif not actual.get('opacity_used'):hint=tr('不透明度为零，保留原图')
-                elif actual.get('color_small'):hint=tr('彩色 · 小框联合测光')
-                elif actual.get('color_local_samples'):
-                    hint=tr('彩色 · 局部校色 + 网纹保留' if p and (actual.get('color_seam') or actual.get('color_ringing')) else '彩色 · 局部色差校准')
-                elif not actual.get('color_toned'):hint=tr('彩色 · 局部 RGB 反算')
-                else:hint=tr('彩色 · 网点 {0} px', f'{p:.3f}') if p else tr('彩色 · 渐变与线稿')
-        elif actual and actual.get('small_tone'):
-            hint=tr('黑白 · 小框联合测光')
-        self.fine_hint.config(text=hint)
-        op=r.override
-        value=op if op is not None else (actual['opacity_used'] if actual else r.estimate if r.estimate is not None else .48)
-        screen=''
-        if actual:
-            p=actual['period_px']
-            screen=tr('网点 {0} px', f'{p}') if p else tr('分块') if actual['algorithm']=='simple' else tr('平涂')
-            if r.color_page:screen=tr('彩色 {0} px', f'{p:.3f}') if p else tr('彩色')
-            if actual.get('surface_used') in surfaces.INVERSE:
-                periods=actual.get('screen_local_periods',())
-                screen=tr('{0} 组网纹', f'{len(periods)}') if len(periods)>1 else tr('网点 {0} px', f'{p:.3f}') if p else tr('局部网点')
-            if actual.get('screen_route')=='5.5':screen=f'5.5 · {p} px'
-        elif r.score is not None:screen=tr('评分 {0}', f'{r.score * 100:.1f}')
-        self.readout.config(text=self.layer_readout(r,screen))
-        mode=tr('手动') if op is not None else (tr('自动') if actual else tr('预估'))
-        self.alpha_text.config(text=tr('不透明度  {0}%  {1}', f'{value * 100:.1f}', f'{mode}'))
-        self.silent=True
-        self.display_alpha=round(value*100,1)
-        self.alpha.set(self.display_alpha)
-        self.silent=False
 
     def from_list(self,event):
         if self.busy or not self.im or not self.list.curselection():return
@@ -1197,74 +553,6 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             self.sel=i
             self.fit(self.regions[i])
         self.select_ui()
-
-    def comparing(self):
-        return self.mode=='fixed' and self.compare
-
-    def dual(self):
-        return self.mode=='edit' or self.comparing()
-
-    def layout(self):
-        if self._layout==self.dual():return
-        self._layout=self.dual()
-        if self._layout:
-            self.panes[0].grid(row=0,column=0,sticky='nsew',columnspan=1,padx=(0,3))
-            self.panes[1].grid(row=0,column=1,sticky='nsew',padx=(3,0))
-        else:
-            self.panes[1].grid_remove()
-            self.panes[0].grid(row=0,column=0,sticky='nsew',columnspan=2,padx=0)
-
-    def size(self):
-        w=self.stage.winfo_width()
-        if self.dual():w=w//2-3
-        return np.array([max(1,w),max(1,self.stage.winfo_height()-32)],float)
-
-    def configure(self,_event):
-        if self._resize_id:self.root.after_cancel(self._resize_id)
-        def resize():
-            self._resize_id=None
-            if self.im is None:self.refresh()
-            elif self._view_size!=tuple(self.size()):
-                # 标注状态栏可能使画布高度微调。保留局部放大位置，避免刚定位就跳回整页。
-                if self._view_size and self.valid():
-                    before=np.asarray(self._view_size)
-                    fit_zoom=min((before-12).clip(1)/np.asarray(self.im.size))
-                    if self.zoom>fit_zoom+.001 and min(before)>1:
-                        self.origin=self.origin+(self.size()-before)*.5
-                        self.refresh()
-                        return
-                self.fit()
-        self._resize_id=self.root.after_idle(resize)
-
-    def fit(self,r=None):
-        if not self.im:return
-        room=self.size()
-        if r is None:
-            self.zoom=min((room-12).clip(1)/np.asarray(self.im.size))
-            center=np.array(self.im.size)/2
-        else:
-            low,high=frames.span(r)
-            self.zoom=min(16.,min(room/(high-low+max(34.,max(high-low)*.46))))
-            center=(high+low)/2
-        self.origin=room/2-self.zoom*center
-        self.refresh()
-
-    def actual_size(self):
-        if self.im:self.magnify(1./self.zoom)
-
-    def magnify(self,factor,e=None):
-        if not self.im or self.drag or self.busy:return
-        anchor=self.size()/2 if e is None else np.array([e.x,e.y])
-        p=(anchor-self.origin)/self.zoom
-        self.zoom=float(np.clip(self.zoom*factor,min(.04,min(self.size()/self.im.size)/2),24.))
-        self.origin=anchor-self.zoom*p
-        self.refresh()
-
-    def screen(self,p):
-        return self.origin+self.zoom*p
-
-    def image_xy(self,e):
-        return (np.array([e.x,e.y])-self.origin)/self.zoom
 
     def queue_live(self):
         """只为最后确认的选区安排预览。编辑、缩放、翻页都不等待后台任务。"""
@@ -1316,169 +604,6 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         threading.Thread(target=compute,daemon=True).start()
         self.root.after(30,receive)
 
-    def paint(self,c,pic):
-        # 仅缩放显示副本。两栏始终共享同一变换，左右画布分别裁切。
-        w,h=map(int,self.size())
-        left,top=self.origin
-        z=self.zoom
-        if z<.8 and pic.width*pic.height*z*z<max(w*h*3,2500000):
-            size=(max(1,round(pic.width*z)),max(1,round(pic.height*z)))
-            tile=pic.resize(size,Image.Resampling.LANCZOS)
-            dx,dy=round(left),round(top)
-        else:
-            tile=pic.transform((w,h),Image.Transform.AFFINE,(1/z,0,-left/z,0,1/z,-top/z),
-                    Image.Resampling.NEAREST if z>2 else Image.Resampling.BILINEAR,fillcolor='#0b1118')
-            dx=dy=0
-        c.delete('all')
-        c.photo=ImageTk.PhotoImage(tile,master=c)
-        c.create_image(dx,dy,anchor='nw',image=c.photo)
-
-    def draw_right(self):
-        if not self.dual() or not self.im:return
-        result=self.results.get(self.regions)
-        current=result[0] if result else self.last_result if self.regions else None
-        title,note,color=tr('修复预览'),tr('已同步'),MINT
-        if self.temp and self.mode=='edit':
-            self.method_label.pack_forget()
-            title,note,current,color=tr('原图'),tr('松开空格恢复预览'),self.im,INK
-        elif not self.regions:note,color=tr('等待选框'),MUTED
-        elif not result:
-            if self.live_error==self.regions:
-                note,current,color=tr('预览失败'),None,WARN
-            else:note,color=tr('更新中…'),GOLD
-        if not (self.temp and self.mode=='edit'):
-            if not self.method_label.winfo_manager():
-                self.method_label.pack(side='left',padx=7,before=self.notes[1])
-            self.method_label.configure(text=self.current_preview_label())
-        self.titles[1].configure(text=title)
-        if result and note==tr('已同步'):
-            corrected=sum(bool(info.get('chroma_pixels')) for info in result[1])
-            if corrected:
-                free=(self.right_canvas.winfo_width()-self.titles[1].winfo_reqwidth()
-                      -self.method_label.winfo_reqwidth()-43)
-                note=tr('校色')
-                for label in (tr('已同步 · 色度校准 {0} 框', f'{corrected}'),tr('色度校准 {0} 框', f'{corrected}'),tr('校色 {0}', f'{corrected}')):
-                    width=self.notes[1].tk.call('font','measure',self.notes[1]['font'],label)
-                    if int(width)+6<=free:
-                        note=label
-                        break
-        self.notes[1].configure(text=note,fg=color)
-        self.paint(self.right_canvas,current if current is not None else self.im)
-
-    def blank(self):
-        w,h=self.size()
-        for i,c in enumerate((self.canvas,self.right_canvas)):
-            c.delete('all')
-            c.photo=None
-            self.notes[i].configure(text='')
-            x,y=w/2,h/2-26
-            ink=MINT if not i else '#7390a4'
-            if i==0:
-                c.create_rectangle(x-26,y-21,x+26,y+21,outline=ink,width=2,tags='open')
-                c.create_line(x-9,y,x+9,y,fill=ink,width=2,tags='open')
-                c.create_line(x,y-9,x,y+9,fill=ink,width=2,tags='open')
-            else:
-                for shift in (0,8):
-                    c.create_rectangle(x-26+shift,y-22+shift,x+18+shift,y+13+shift,outline=ink,width=2,fill='#0b1118')
-                c.create_line(x-10,y+5,x-3,y+12,x+15,y-4,fill=ink,width=2)
-            recent=self.recent_book
-            headline=tr('打开漫画') if not i else tr('继续上次') if recent else tr('打开单页')
-            hint=tr('Ctrl + L   ·   选择原图文件夹') if not i else tr('Ctrl + O   ·   选择一张原图')
-            if i and recent:
-                label=Path(recent['folder']).name
-                hint=(label[:17]+'…' if len(label)>18 else label)+'  ·  '+Path(recent['cursor'] or tr('首页')).name
-            c.create_text(x,y+54,text=headline,font=(FONT,-18,'bold'),fill=INK,tags='open')
-            c.create_text(x,y+88,text=hint,font=(FONT,-13),fill=MUTED,tags='open',width=max(150,w-30),justify='center')
-            action=self.open_book if not i else self.continue_book if recent else self.open
-            c.tag_bind('open','<Button-1>',lambda e,f=action:self.root.after_idle(f))
-            c.tag_bind('open','<Enter>',lambda e,cv=c:cv.configure(cursor='hand2'))
-            c.tag_bind('open','<Leave>',lambda e,cv=c:cv.configure(cursor='arrow'))
-
-    def refresh(self):
-        self.layout()
-        self.labels=[]
-        self._view_size=tuple(self.size())
-        if self.im is None:
-            self.blank()
-            return
-        title,note,pic=tr('编辑框'),tr('N 手绘'),self.im
-        if self.comparing():
-            title=tr('原图')
-            note=tr('对比模式')
-        elif self.mode=='original' or self.temp:
-            title,note=tr('原图'),''
-        elif self.mode=='fixed':
-            title,note=tr('修复预览 · ')+self.current_preview_label(),tr('按住空格查看原图')
-            if self.regions in self.results:pic=self.results[self.regions][0]
-            elif self.last_result is not None:pic=self.last_result
-        elif self.regions:
-            note=tr('{0} 个选区', f'{len(self.regions)}')
-        self.titles[0].config(text=title)
-        self.notes[0].config(text=note)
-        self.paint(self.canvas,pic)
-        self.overlay()
-        self.draw_right()
-        self.scale_info.config(text=f'{self.im.width} × {self.im.height} px     {100*self.zoom:.0f}%')
-
-
-    def rotation_handle(self,r):
-        # 从轮廓最外侧的支撑点沿法线伸出，避免把手挡在凹口中。
-        q=self.screen(np.asarray(frames.points(r,self.target)))
-        u,v=r.axes()
-        for direction in (-v,v,u,-u):
-            depth=q@direction
-            base=q[depth>=depth.max()-.1].mean(0)
-            pt=base+direction*29.
-            if np.all(pt>=9) and np.all(pt<self.size()-9):break
-        return base,pt
-
-    def overlay(self):
-        c=self.canvas
-        c.delete('mark')
-        self.labels=[]
-        if not self.im or self.temp or self.mode!='edit':return
-        active=None
-        sw,sh=self.size()
-        for i,r in enumerate(self.regions):
-            current=i==self.sel and not self.draw
-            if current and self.drag and self.drag.get('candidate') is not None:
-                r=self.drag['candidate']
-            pts=self.screen(np.asarray(r.outline()))
-            if not current and ((pts.max(0)<0).any() or (pts.min(0)>self.size()).any()):continue
-            col=GOLD if current else (WARN if r.score is not None and r.score<.8 else MINT)
-            if current and self.target!='inner' and self.drag and self.drag.get('invalid'):col='#ff657c'
-            thin=min(r.h,r.w)*self.zoom<22
-            for ink,line in (('#08131e',2 if thin else 4),(col,1 if thin else 2)):
-                c.create_polygon(*pts.ravel(),outline=ink,width=line,fill='',tags='mark')
-            x,y=pts[np.argmax(pts[:,0]-.28*pts[:,1])]
-            x=np.clip(x+24 if x+41<sw else pts[:,0].min()-24,16,sw-16)
-            y=np.clip(y-10,11,sh-11)
-            for _,x0,y0 in self.labels:
-                if abs(x-x0)<32 and abs(y-y0)<22:y=y0+23 if y0+35<sh else y0-23
-            c.create_rectangle(x-14,y-10,x+14,y+10,fill=BG,outline=col,tags='mark')
-            c.create_text(x,y,text=f'{i+1:02d}',fill=col,font=(FONT,9,'bold'),tags='mark')
-            self.labels.append((i,x,y))
-            if current:active=r,pts,col
-        if active is not None:
-            selected,pts,col=active
-            guide=self.guide(selected,bool(self.drag and self.drag.get('invalid')))
-            if self.target=='inner':
-                pts=guide
-                col=frames.COLORS['inner']
-            base,p=self.rotation_handle(selected)
-            c.create_line(*base,*p,fill='#15202b',width=3,tags='mark')
-            c.create_line(*base,*p,fill=col,width=1,tags='mark')
-            c.create_oval(p[0]-7,p[1]-7,p[0]+7,p[1]+7,fill=col,outline=BG,width=2,tags='mark')
-            radius=3 if min(selected.h,selected.w)*self.zoom<22 else 4
-            for x,y in pts:
-                c.create_rectangle(x-radius,y-radius,x+radius,y+radius,fill=(col if self.target!='both' else INK),outline=BG,width=1,tags=('mark','corner'))
-        if self.drag and self.drag['op']=='new':
-            r=self.drag.get('candidate')
-            if r:
-                pts=self.screen(np.asarray(r.outline()))
-                c.create_polygon(*pts.ravel(),fill='',outline=GOLD,width=2,tags='mark')
-                self.guide(r,bool(self.drag.get('invalid')))
-
     def hit(self,e):
         if self.mode!='edit' or self.temp or self.draw:return None
         p=self.image_xy(e)
@@ -1528,6 +653,7 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
 
     def double(self,e):
         if self.busy or not self.im or self.temp:return
+        if getattr(e,'state',0)&5:return self.down(e)
         m=self.hit(e)
         if m is None and self.mode=='edit' and not self.draw:
             self.drag=None
@@ -1595,11 +721,19 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             if inside:self.drag=dict(op='new',pos=p)
             return
         m=self.hit(e)
+        modifiers=getattr(e,'state',0)&5
+        if modifiers and not (m and m[0]=='rotate' and modifiers==1):
+            if m:self.extend_selection(m[1],modifiers)
+            return 'break'
         if not m:
             self.pan(e)
             if self.mode=='edit' and inside:self.drag['tap']=p
             return
         op,i=m[:2]
+        if (op=='move' and self.target=='both' and len(self.selected_indices())>1
+                and i in self.selected_indices()):
+            self.drag=dict(op='group',pos=p,member=i)
+            return
         self.sel=i
         self.select_ui()
         self.overlay()
@@ -1624,8 +758,13 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         p=self.image_xy(e)
         a=d['pos']
         if np.linalg.norm(p-a)*self.zoom<2.5:
+            d.pop('moves',None)
             d['candidate']=None
             d['invalid']=False
+            self.overlay()
+            return
+        if d['op']=='group':
+            d['moves']=self.moved_group(p-a)
             self.overlay()
             return
         if d['op']=='new':
@@ -1667,6 +806,12 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             return
         self.motion(e)
         self.drag=None
+        if d['op']=='group':
+            if 'moves' in d:self.move_selection(d['moves'])
+            else:self.sel=d['member']
+            self.select_ui()
+            self.overlay()
+            return
         if 'tap' in d:
             self.sel=None
             self.select_ui()
@@ -1694,14 +839,18 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
     def snapshot(self):
         return (self.regions,self.sel)
 
-    def commit(self,new,index,keep_mode=False):
+    def history_state(self):
+        return self.regions,self.sel,self.selected_indices(),self._anchor
+
+    def commit(self,new,index,keep_mode=False,*,retain_selection=False):
         new=algorithms.bind(new,self.surface,self.book_color)
         if self.busy or self.regions==new:return
-        self.undo.append(self.snapshot())
+        self.undo.append(self.history_state())
         self.undo=self.undo[-80:]
         self.redo.clear()
         self.live_error=None
-        self.regions,self.sel=new,index
+        self.regions=new
+        if not retain_selection:self.sel=index
         self.schedule_save()
         self.draw=False
         single=not self.dual()
@@ -1739,13 +888,17 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         self.msg(tr('已将 {0} 号框复制为 {1} 号框。拖动副本调整位置，Ctrl+Z 撤销。',f'{source+1:02d}',f'{self.sel+1:02d}'))
 
     def delete(self):
-        if self.busy or not self.im:return
+        if self.busy or not self.im or self.temp or self.slider_start is not None:return
         if not self.valid() or self.mode=='original':
             self.msg(tr('请先在编辑框视图点选目标，选中后边框会变为黄色。'))
             return
         i=self.sel
         self.drag=None
-        self.commit(self.regions[:i]+self.regions[i+1:],None)
+        indices=set(self.selected_indices())
+        self.commit(tuple(r for j,r in enumerate(self.regions) if j not in indices),None)
+        if len(indices)>1:
+            self.msg(tr('已删除所选 {0} 个框。Ctrl+Z 可全部恢复。',len(indices)))
+            return
         self.msg(tr('已删除 {0} 号框。Ctrl+Z 可恢复，原图没有改动。', f'{i + 1:02d}'))
 
     def clear_page(self):
@@ -1760,9 +913,10 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
     def history(self,forward):
         stack=self.redo if forward else self.undo
         if not stack or self.busy:return
-        (self.undo if forward else self.redo).append(self.snapshot())
+        (self.undo if forward else self.redo).append(self.history_state())
         self.live_error=None
-        self.regions,self.sel=stack.pop()
+        self.regions,primary,indices,anchor=stack.pop()
+        self.set_selection(indices,primary,anchor)
         self.bind_book_color()
         self.schedule_save()
         single=not self.dual()
@@ -1782,17 +936,19 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
 
     def opacity(self,value):
         if self.busy or not self.valid() or self.mode=='original':return
-        self.change_one(replace(self.regions[self.sel],override=value),True)
+        self.update_selected(lambda r:replace(r,override=value))
         self.msg(tr('已恢复自动估算。') if value is None else tr('不透明度已调整。预览将自动更新。'))
 
     def slider_begin(self,_):
         self.slider_start=self.snapshot() if not self.busy and self.valid() else None
+        self.slider_moved=False
 
     def slider_change(self,*args):
         if self.silent or self.busy or not self.valid() or self.mode=='original':return
         if abs(self.alpha.get()-getattr(self,"display_alpha",-1))<.0001:return
         value=round(float(self.alpha.get())/100.,5)
         if self.slider_start is not None:
+            self.slider_moved=True
             self.alpha_text.config(text=tr('不透明度  {0}%  手动', f'{value * 100:.1f}'))
         else:
             self.opacity(value)
@@ -1800,7 +956,7 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
     def slider_end(self,_):
         if self.slider_start is not None:
             self.slider_start=None
-            if abs(self.alpha.get()-getattr(self,"display_alpha",-1))<.0001:
+            if abs(self.alpha.get()-getattr(self,"display_alpha",-1))<.0001 and not (self.slider_moved and self.mixed_opacity()):
                 self.describe()
                 return
             self.opacity(round(self.alpha.get()/100.,5))
@@ -1830,6 +986,7 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
             return 'break'
         if e.state&4:
             if k=='z':self.history(bool(e.state&1))
+            elif k=='a':self.select_all_boxes()
             elif k=='d':self.duplicate()
             elif k=='y':self.history(True)
             elif k=='o':self.open()
@@ -1862,6 +1019,9 @@ class Editor(AutoSave,angle_step.AngleStep,frames.FrameEdit):
         elif k in ('left','right','up','down') and self.valid() and self.mode=='edit':
             if e.widget in (self.slider,self.list):return
             delta={'left':(-1,0),'right':(1,0),'up':(0,-1),'down':(0,1)}[k]
+            if len(self.selected_indices())>1 and self.target=='both':
+                self.move_selection(self.moved_group(np.array(delta)*(.1 if e.state&1 else 1.)))
+                return 'break'
             r=self.regions[self.sel]
             moved=frames.move(r,np.array(delta)*(.1 if e.state&1 else 1.),self.im.size,self.target)
             if frames.usable(moved,self.im.size):self.change_one(moved)

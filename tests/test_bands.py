@@ -74,4 +74,3 @@ if __name__=='__main__':
     print('全部',data.sum(0))
     for j,name in enumerate(['WebP','JPEG','PNG']):
         print(name,data[j::3].sum(0))
-

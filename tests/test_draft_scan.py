@@ -130,7 +130,9 @@ def ui(base):
             w.open_book(src)
             wait()
             assert w.inputs['2.png']['detections'][0]['opacity_override']==.39
-            expected=repair.restore(api.open_rgb(src/'2.png'),ed.regions,block_type=w.block_type,surface=w.surface)[0]
+            # Compare batch output with the editor's v2 preview. Omitting
+            # the algorithm here would exercise the legacy v1 Python API.
+            expected=repair.restore(api.open_rgb(src/'2.png'),ed.regions,**ed.restore_options())[0]
             with patch.object(api,'detect_page',side_effect=AssertionError('export re-detected')):
                 w.buttons['run'].invoke()
                 wait()

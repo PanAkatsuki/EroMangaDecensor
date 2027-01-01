@@ -5,16 +5,10 @@ import cv2
 import numpy as np
 
 import color_small
+import color_transmission
 import engine55
 import pixel_trace as audit
-
-
-def luma(a):
-    return .299*a[...,0]+.587*a[...,1]+.114*a[...,2]
-
-
-def blur(a,s=1.):
-    return cv2.GaussianBlur(a,(0,0),s)
+from color_samples import blur, collect, luma
 
 
 class Palette:
@@ -66,6 +60,9 @@ class Palette:
         if len(points)<5:
             self.toned=False
             self.floor=0.
+            # A rejected ink estimate must not leak into a small or manual
+            # full-colour reading. Both use the palette's neutral fallback.
+            self.ink=np.zeros(3,dtype='f')
             return
         pts=np.array(points)
         self.table=np.stack([np.interp(np.arange(256),pts[:,0],col) for col in pts[:,1:].T],axis=1)
@@ -75,25 +72,6 @@ class Palette:
         i=np.clip(y,0.,254.999)
         k=i.astype(np.int32)
         return self.table[k]+(i-k)[...,None]*(self.table[k+1]-self.table[k])
-
-
-def collect(raw,depth,contour):
-    """每条边按切线分组，内部与外部参照要落在同一段，避免跨过凹口。"""
-    pairs=[]
-    for edge in contour.sides:
-        end,t,z=edge.end,edge.t,edge.d
-        v=raw[edge.y,edge.x]
-        groups=np.floor(t/10.).astype(int)
-        if edge.length<7:
-            continue
-        for j in np.unique(groups):
-            ok=(groups==j)&(end>2.)
-            a=v[ok&(z< -2.15)]
-            b=v[ok&(z>2.15)]
-            if min(len(a),len(b))<7:
-                continue
-            pairs.append((a,b))
-    return pairs
 
 
 def estimate(pairs,pal):
@@ -124,8 +102,11 @@ def estimate(pairs,pal):
     ratios=sig@np.array([.38,.36,.26])
     a=float(np.median(ratios))
     good=abs(ratios-a)<.1
-    if good.any():
-        a=.5*a+.5*float(np.mean(ratios[good]))
+    # Two incompatible groups can put the median in an empty gap. Without
+    # even one supporting pair there is no automatic exposure to invert.
+    if not good.any():
+        return None
+    a=.5*a+.5*float(np.mean(ratios[good]))
     if pal.toned:
         # 同色墨的分位数易受亮点剪切影响。与局部平均亮度给出的透射率交叉核对。
         avg=np.array([(luma(x).mean(),luma(y).mean()) for x,y in pairs])[valid]
@@ -140,7 +121,6 @@ def estimate(pairs,pal):
 def fit_side(side,raw,alpha,floor):
     """拟合原图每条边上的亚像素位置和模糊宽度。网纹在切线方向汇总。"""
     d=side.d
-    t=side.t
     y=raw[side.y,side.x]-floor
     good=side.end>2.3
     inner=good&(d>2.1)
@@ -169,21 +149,33 @@ def fit_side(side,raw,alpha,floor):
     i=np.argmin(loss)
     return float(offset.flat[i]),float(sigma.flat[i])
 
-def coverage(raw,depth,contour,alpha,floor,report):
+
+def profiles(y,contour,alpha,floor):
+    return tuple(fit_side(side,y,alpha,floor) for side in contour.sides)
+
+
+def coverage(raw,depth,contour,alpha,floor,report,*,fits=None):
     # 同一处只取最近的真实边，顶点回退到轮廓距离。
+    if fits is None:
+        fits=profiles(raw,contour,alpha,floor)
     mask=engine55.cdf(np.clip(depth/.49,-6.,6.))
-    fits=[]
-    for side in contour.sides:
-        shift,sigma=fit_side(side,raw,alpha,floor)
-        fits.append([round(shift,3),round(sigma,3)])
+    for side,(shift,sigma) in zip(contour.sides,fits):
         pos=side.y,side.x
         w=np.clip((side.end-1.25)/2.,0.,1.)
         estimate=engine55.cdf(np.clip((side.d-shift)/sigma,-6.,6.))
         mask[pos]+=w*(estimate-mask[pos])
-    report['color_fits']=fits
+    report['color_fits']=[[round(a,3),round(b,3)] for a,b in fits]
     mask[mask<.001]=0.
     return np.clip(mask,0.,1.)
 
+
+@dataclass(frozen=True)
+class Aperture:
+    """Measured edge profiles stay at full precision until reporting."""
+    alpha: float
+    floor: float
+    mask: np.ndarray
+    fits: tuple[tuple[float,float],...]
 
 
 @dataclass(frozen=True)
@@ -193,19 +185,26 @@ class Reading:
     count: int
     small: color_small.Measurement | None
     needs_response: bool
-    gradient: tuple
+    gradient: tuple[color_transmission.Segment,...]
 
-    def aperture(self,y,depth,contour,coords,manual,report):
+    def prepare(self,y,depth,contour,coords,manual,report):
         alpha=self.measured if manual is None else float(manual)
         floor=float(luma(self.ink))
         report.update(color_ink=np.rint(self.ink).astype(int).tolist(),
                       color_samples=self.count,opacity_used=round(alpha,6))
         if self.small is not None:
-            mask=color_small.coverage(y,depth,contour,coords,self.small,report)
+            fits=color_small.profiles(y,contour,self.small)
+            mask=color_small.coverage(y,depth,contour,coords,self.small,report,fits=fits)
         else:
-            mask=coverage(y,depth,contour,alpha,floor,report)
+            fits=profiles(y,contour,alpha,floor)
+            mask=coverage(y,depth,contour,alpha,floor,report,fits=fits)
         audit.record('rgb_coverage')
-        return alpha,floor,mask
+        return Aperture(alpha,floor,mask,fits)
+
+    def aperture(self,y,depth,contour,coords,manual,report):
+        """Preserve the original three-value interface for scripts."""
+        value=self.prepare(y,depth,contour,coords,manual,report)
+        return value.alpha,value.floor,value.mask
 
 
 def meter(raw,y,pal,depth,contour,manual,report):
@@ -233,7 +232,6 @@ def meter(raw,y,pal,depth,contour,manual,report):
 
     gradient=()
     if small is None and not retry and (not pal.toned or pal.full_chroma):
-        import color_transmission
         audit.record('rgb_gradient')
         fit,gradient=color_transmission.measure(raw,contour,fit,report)
     return Reading(*fit,small,retry,tuple(gradient))

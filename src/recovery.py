@@ -293,4 +293,3 @@ def transition(raw,fixed,mask,dist,trans,sides,normals,protect,structure,report)
     result[y,x]+=.89*trust*(target-fixed[y,x])
     report['seam_pixels']=int(np.sum(abs(result[y,x]-fixed[y,x])>.5))
     return result
-

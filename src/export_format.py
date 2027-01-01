@@ -32,4 +32,3 @@ def write_image(image,path,fmt):
         image.save(path,format='WEBP',lossless=True,quality=100,method=4,exact=True)
     else:
         image.save(path,format='PNG')
-

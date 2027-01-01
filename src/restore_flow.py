@@ -10,6 +10,7 @@ import surfaces
 import block_restore
 import surface_restore
 import finish_restore
+from restoration.strategy import Footprint, ScreenState
 
 
 @dataclass(frozen=True)
@@ -40,17 +41,34 @@ class Frame:
     limit: np.ndarray | None = None
     phase_limit: np.ndarray | None = None
     prior_samples: int = 0
+    flat_peers: dict = field(default_factory=dict)
     interior_updates: list = field(default_factory=list)
     weak_grid: object = None
     strip_reference: np.ndarray | None = None
     phase_references: tuple = ()
     local_candidate: object = None
     section_pass: tuple | None = None
+    local_retry: tuple | None = None
+    exterior_grid: object = None
+    edge_candidates: tuple = ()
     gap_updates: list = field(default_factory=list)
     rim_contour: object = None
     verified_grid: object = None
     v2: bool = False
     edge_hint: str | None = None
+    screen: ScreenState = field(default_factory=ScreenState)
+    footprint: Footprint = field(init=False)
+
+    def __post_init__(self):
+        self.footprint = Footprint.measure(self.bar[3:])
+
+    @property
+    def screen_eligible(self):
+        return self.mode == surfaces.GRID and self.uniform and not self.modified
+
+    @property
+    def primary_screen(self):
+        return self.screen_eligible and self.grid is not None
 
     @property
     def balanced(self):
@@ -117,15 +135,38 @@ def process(frame):
         return block
 
     frame.modified = inner_tone.changed(frame.box)
+    return _screen(frame, block)
+
+
+def _screen(frame, block):
+    """Measure first, then arbitrate the interior and recheck the real contour."""
+    measured = frame.rim_contour if frame.v2 and frame.mode == surfaces.GRID else None
     if frame.mode in surfaces.LOCAL:
         frame.set_limits(block.coverage)
     active = block.editable(frame.raw)
     fits = []
     pixels = surface_restore.screen(frame, block, active, fits)
+    frame.screen.fits = tuple(fits)
     block.pixels = finish_restore.restore(frame, block, pixels, active, fits)
     _finish_interior(frame,block,pixels,active,fits)
     if frame.rim_contour is not None:
         block.pixels = finish_restore.final_edges(frame,block,pixels,active,fits)
+    if frame.local_retry is not None:
+        import phase_local
+        block.pixels=audit.apply('verify',phase_local.refine,frame,block,pixels,*frame.local_retry)
+    if frame.screen.recheck(frame):
+        grid = frame.screen.grid_for_edge(frame) or frame.exterior_grid
+        import rim_local
+        block.pixels=audit.apply('rim_local',rim_local.refine,frame,block,pixels,active,grid,
+                                 recheck=True)
+    if measured is not None and measured.responses is not None:
+        import side_response
+        write=np.zeros_like(active,dtype=bool)
+        write[frame.keep]=frame.writable(block.coverage)
+        block.pixels=audit.apply('side_response',side_response.finish,
+                                 block.pixels,block.coverage,measured,write,frame.report)
+    if frame.v2 and frame.mode == surfaces.GRID:
+        frame.report['grid_source'] = frame.screen.source(frame)
     return block
 
 
@@ -143,11 +184,13 @@ def _finish_interior(frame,block,pixels,active,fits):
             verified_strip=True,verified_outer=outer)
         audit.record('phase',block.pixels)
     elif (not fits and not frame.modified
-            and frame.report.get('surface_used')=='flat' and 0.<block.opacity<1.):
+            and frame.grid is None and frame.screen.fallback and 0.<block.opacity<1.):
         import small_grid
-        if frame.phase_references or frame.local_candidate is not None or small_grid.eligible(frame):
+        if frame.phase_references or frame.local_candidate is not None or small_grid.can_search(frame):
             import phase_match
-            block.pixels = audit.apply('verify',phase_match.refine,frame,pixels,block.pixels,active,block.opacity)
+            block.pixels = phase_match.refine(frame,pixels,block.pixels,active,block.opacity)
+            if frame.local_retry is None:
+                audit.record('verify',block.pixels)
     # A stronger interior blend must not change rim, white or contrast estimates.
     if frame.v2 and (frame.interior_updates or frame.gap_updates):
         from texture_commit import commit
@@ -167,4 +210,3 @@ def _finish_interior(frame,block,pixels,active,fits):
         import phase_gaps
         block.pixels = phase_gaps.commit(frame,block.pixels)
         audit.record('phase_commit',block.pixels)
-

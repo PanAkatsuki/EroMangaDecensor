@@ -59,4 +59,3 @@ if __name__=='__main__':
     with ProcessPoolExecutor(max_workers=3) as pool:
         data=np.array(list(pool.map(run,range(48))))
     print('total / matched / extra',data.sum(0),'plain',data[::2].sum(0),'dots',data[1::2].sum(0))
-

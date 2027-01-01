@@ -651,6 +651,3 @@ def preview(image,boxes,highlight=0,outlines=None):
         zone=zone.resize(tuple(far-origin),Image.Resampling.LANCZOS)
         output.paste(zone,tuple(origin),zone)
     return output
-
-
-

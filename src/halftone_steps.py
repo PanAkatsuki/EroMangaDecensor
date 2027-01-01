@@ -1,5 +1,6 @@
 """Ordered step catalogue and diagnostic explanations for B&W uniform halftones."""
 from ui_locale import tr
+from diagnostic_words import note
 from halftone_pipeline import GROUPS, OWNER, FALLBACK
 
 from v2_steps import LABELS
@@ -150,6 +151,9 @@ TEXT = {
     'ran': '已执行',
     'all': '全部',
     'analysis': '仅分析',
+    'optics_short': '缺少可供复核的可靠透过率估计。',
+    'optics_clean': '未确认需要进一步修正的边缘偏差。',
+    'optics_conflict': '局部证据不一致，未采纳候选修正。',
     'off': '未运行',
     'still': '无改动',
     'list': '处理流程',
@@ -318,7 +322,7 @@ STEPS = {
     'fallback_edge': ('paper', '回退白底检查得到可用候选', '仅提亮得到多行支持的边缘凹陷。'),
     'fallback_tone': ('paper', '回退检查确认有连续白底', '局部补偿亮度，保护重复纹理、渐变和浅线。'),
     'fallback_spot': ('paper', '回退白底内有孤立暗点候选', '只修正周围更亮的小暗点，三路补偿取最大值。'),
-    'verify': ('texture', '矩形回退平涂，且有周期候选或适合小框复核', '先验证框内外两个方向的相位。小框使用两种尺寸的窗口，按可用面积计算样本下限。小框和普通框的弱周期还须通过深部和两半验证。超窄框可分段复查。只滤波未改动的内部。SNR 显示得分与下限，Δφ 上限为内部 32°、深部 36°。'),
+    'verify': ('texture', '矩形回退平涂，且有周期候选或适合小框复核', '先做双向验证，检查框内外信噪比和相位差。常规验证未通过时，若框外网格可靠，可按方向和局部窗口复核。局部复核用框内 SNR 调节强度，只处理相位吻合且尚未修改的内部像素。'),
     'chroma': ('finish', '不透明度大于零，框已进入页面合成', '参考原图色度，校正当前框获得的像素。'),
     'final': ('finish', TEXT['finalwhen'], TEXT['finalhow']),
 }
@@ -435,6 +439,23 @@ def _small_stats(items,f,r):
     if r.get('small_grid_local'):items.append(word('small_filter'))
 
 
+def _direction_stats(items,t,*,detail=False):
+    r=t.report
+    if not r.get('phase_local_pixels'):
+        if detail and t.facts.get('phase_local_checked'):
+            items.append(tr('已分方向复核，未采用局部修正'))
+        return
+    axes=' + '.join(map(str,r['phase_local_used']))
+    items.append(tr('局部同相位 · 方向 {0} · 采用 {1} 个窗口',axes,r['phase_local_windows']))
+    if detail:
+        a,b=r['phase_local_snr']
+        items.append(tr('框内 SNR（调节强度）· 方向 1 为 {0} · 方向 2 为 {1}',f'{a:.2f}',f'{b:.2f}'))
+    else:
+        # In the summary, match the net verify count after overlapping boxes.
+        # The step view already starts with this count.
+        items.append(word('applied',f"{t.count('verify'):,}"))
+
+
 def _corner_stats(items,f):
     counts=f.get('corner_near_counts')
     if counts and sum(counts):
@@ -453,7 +474,10 @@ def _phase_stats(items,t):
     overlap=t.report.get('rim_contested',0)
     if overlap:
         phase=t.report.get('rim_phase_won',0)
-        items.append(tr('冲突 {0} px · 同相位采用 {1} px · 分段采用 {2} px',overlap,phase,overlap-phase))
+        kept=t.report.get('rim_preserved',0)
+        items.append(tr('冲突 {0} px · 同相位采用 {1} px · 分段采用 {2} px',overlap,phase,overlap-phase-kept))
+        if kept:
+            items.append(note('rim_kept',kept))
     change=t.layers.get('phase_rim')
     if change is not None and change.indices.size:
         up=int((change.after>change.before).sum())
@@ -478,6 +502,11 @@ def stage_details(t,name):
     ran=t.ran[name]
     f,r=t.facts,t.report
     items=[word('stage_count',len(ran),len(t.groups[name]))]
+    if name in ('analysis_grid','texture','rim'):
+        _grid_source(items,r)
+    if name=='texture':
+        _deferred_stats(items,r)
+        _prediction_stats(items,r)
     if name in ('texture','rim') and r.get('line_pixels'):
         items.append(word('line_stats',f"{r['line_period_px']:.3f}",r['line_phase_deg']))
     if name=='metering':
@@ -490,6 +519,7 @@ def stage_details(t,name):
         items.append(word('fits',f.get('fits',0)))
         if r.get('page_screen_peers'):items.append(word('refs',r['page_screen_peers']))
     if name=='texture':
+        _direction_stats(items,t)
         _micro_stats(items,f,r)
         _small_stats(items,f,r)
     if name=='texture' and 'phase_weighted' in f:
@@ -570,7 +600,43 @@ def _trial_details(items,trials,local=()):
                          ' · '+word('thin_mid')+' '+score(p['deep'],p['deep_min']))
 
 
+def _grid_source(items,r):
+    source=r.get('grid_source')
+    if source in ('box','page','local','verified','mixed','none'):
+        items.append(note('grid_'+source))
+
+
+def _deferred_stats(items,r):
+    if r.get('phase_protected_pixels'):
+        items.append(note('deferred',f"{r['phase_protected_pixels']:,}"))
+    if r.get('phase_conflict_pixels'):
+        items.append(note('opposed',f"{r['phase_conflict_pixels']:,}"))
+
+
+def _prediction_stats(items,r):
+    if r.get('phase_predict_pixels'):
+        items.append(note('prediction',f"{r['phase_predict_pixels']:,}"))
+
+
 def details(t,name):
+    """Share ownership and execution information across all restoration modes."""
+    gate,method,why=_details(t,name)
+    f=t.facts
+    extra=[]
+    if name=='final' and 'touched' in f:
+        extra.append(note('audit',*(f"{f[k]:,}" for k in ('owned','touched','revisited'))))
+        if f['replaced']:extra.append(note('overlap',f"{f['replaced']:,}"))
+    elif name in t.groups:
+        states=[status(t,key) for key in t.groups[name]]
+        extra.append(note('stage_edits',*(states.count(key) for key in ('changed','analysis','still','off'))))
+    elif getattr(t,'later',{}).get(name):
+        extra.append(note('revisited',f"{t.later[name]:,}"))
+    if f.get('owned')==0 and status(t,name)=='still':
+        extra.append(note('none_owned'))
+    return gate,method,'\n'.join((why,*extra))
+
+
+def _details(t,name):
     if t.color:
         import color_steps
         return color_steps.details(t,name,status(t,name),word)
@@ -578,7 +644,7 @@ def details(t,name):
         import edge_steps
         if edge_steps.handles(t,name):
             return edge_steps.details(t,name,status(t,name),word)
-    if t.flat or name=='border':
+    if t.flat or name in ('transmission','border','rim_local','side_response'):
         from v2_steps import describe
         decision=describe(t,name,status(t,name),word)
         if decision:return decision
@@ -596,6 +662,8 @@ def details(t,name):
     decision=t.reasons.get(name)
     if state=='off':
         decision=decision or _skipped(t,name)
+    elif name=='verify' and (r.get('phase_local_pixels') or f.get('phase_local_checked')):
+        if decision=='phase_mismatch':decision=None
     elif name=='balance_rim' and state=='still':
         if not f.get('balance_writable',True) or f.get('balance_accepted'):
             decision='balance_covered'
@@ -607,12 +675,14 @@ def details(t,name):
         decision='dark_prior' if f.get('dark_passed') else ('dark_no_dip' if f.get('dark_stable') else 'dark_no_base')
     elif name=='tone_rim' and state=='still':
         decision='tone_no_band' if f.get('tone_stable') else 'tone_no_support'
-    elif state=='still' and not decision:
+    elif state=='still' and not decision and name!='final':
         decision='phase_mask' if name in ('phase','adaptive','phase_commit') and f.get('phase_weighted') else 'unknown'
     items=[word('applied',f"{t.count(name):,}") if state=='changed' else word(state)]
     if name in ('line_screen','line_rim') and r.get('line_pixels'):
         items.append(word('line_stats',f"{r['line_period_px']:.3f}",r['line_phase_deg']))
-    if decision and state!='changed':
+    if state=='off' and name=='narrow_meter' and t.flat and decision=='geometry':
+        items.append(note('grid_only'))
+    elif decision and state!='changed':
         items.append(word(decision))
     if name=='corner':_corner_stats(items,f)
     if name=='span' and f.get('span_candidates'):
@@ -621,8 +691,10 @@ def details(t,name):
         items.append(word('paper_need',f['white_near'],10))
     if name=='noisy' and 'noisy_pairs' in f:
         items.append(word('paper_need',f['noisy_pairs'],8))
-    if name in ('adaptive','phase_commit') and r.get('phase_protected_pixels'):
-        items.append(tr('保留已有修正 {0} px',r['phase_protected_pixels']))
+    if name in ('adaptive','phase_commit'):_deferred_stats(items,r)
+    if name in ('adaptive','phase','phase_strength'):_prediction_stats(items,r)
+    if name in ('local','verify','adaptive','phase_strength','phase','phase_commit','final'):
+        _grid_source(items,r)
     if name=='initial':_soft_stats(items,r)
     if name=='phase_rim':_phase_stats(items,t)
     if name=='balance_rim':_balance_stats(items,f,r)
@@ -684,9 +756,12 @@ def details(t,name):
             if 'phase' in trial:items.append(f"Δφ {trial['phase']:.1f}°/32°")
             if not trial.get('accepted'):items.append(word('phase_mismatch'))
     elif name=='verify':
+        _direction_stats(items,t,detail=True)
         items.append(word('refs',f.get('references',0)))
         _small_stats(items,f,r)
         if f.get('local_trial') and not f.get('weak_local'):items.append(word('local_trial'))
+        if f.get('trials'):
+            items.append(tr('常规双向验证（SNR 顺序为框外、框内，斜线后为下限）'))
         _trial_details(items,f.get('trials',()),f.get('trials_local',()))
     elif name=='narrow' and 'strip_edge_sides' in f:
         items.append(word('strip_check',f['strip_edge_sides'],f['strip_edge_windows']))

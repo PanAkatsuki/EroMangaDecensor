@@ -131,7 +131,7 @@ def checks():
     for kind in ('uniform', 'edge'):
         with patch.object(engine55,'phase_filter',side_effect=AssertionError('integer step')), \
              patch.object(repair,'phase_filter',side_effect=AssertionError('integer step')), \
-             patch.object(repair,'screen_period',side_effect=AssertionError('legacy scan')):
+             patch('restoration.sampling.screen_period',side_effect=AssertionError('legacy scan')):
             data, info = solve(im, r, kind=kind)
             assert info['surface_used']=='adaptive' and abs(info['period_px']-3.44)<.02
             assert info['screen_filtered_pixels']>0

@@ -1,5 +1,6 @@
 """Three book defaults, shared by the page editor and the batch window."""
 from ui_locale import tr
+from collections import Counter
 import algorithms
 import sys
 import tkinter as tk
@@ -42,16 +43,36 @@ class AlgorithmBar(tk.Frame):
             self.surface_buttons[key]=button
         self.hint=tk.Label(self,bg=PANEL,fg='#b7c7d7',font=(FONT,-13),anchor='w')
         self.hint.pack(side='left',padx=(10,4),expand=True,fill='x')
+        self.summary = tk.Label(self, bg=PANEL, fg=MINT, font=(FONT,-12,'bold'), anchor='e')
+        self.summary_text = ''
         self.bind('<Configure>',self.fit_hint)
+
+    def show_page(self, boxes, surface):
+        """Display resolved per-box choices. The buttons still set the book default."""
+        counts = Counter(algorithms.effective(r, surface) for r in boxes)
+        names = algorithms.choices()
+        parts = [f'{names[k]} {counts[k]}' for k in algorithms.KEYS if counts[k]]
+        text = (tr('本页') + '    ' + '    ·    '.join(parts)) if parts else ''
+        if text != self.summary_text:
+            self.summary_text = text
+            self.summary.config(text=text)
+            self.fit_hint()
 
     def fit_hint(self,event=None):
         if self.current is None:return
+        width = self.winfo_width()
+        show = self.summary_text and width >= self.summary.winfo_reqwidth() + 420
+        if show and not self.summary.winfo_manager():
+            self.summary.pack(side='right',before=self.hint,padx=(6,12))
+        elif not show and self.summary.winfo_manager():
+            self.summary.pack_forget()
         hints={
             algorithms.FLAT:tr('平滑底色与渐变，自动分析色块边缘'),
             algorithms.GRID:tr('匹配网点周期与相位，自动分析色块边缘'),
             algorithms.COLOR:tr('自动适配单色印刷与全彩页面'),
         }
-        self.hint.config(text=hints[self.current[0]] if self.winfo_width()>=715 else '')
+        room = width - (self.summary.winfo_reqwidth()+18 if show else 0)
+        self.hint.config(text=hints[self.current[0]] if room>=810 else '')
 
     def sync(self,algorithm,busy=False,locked=False):
         state=(algorithm,bool(busy or locked))

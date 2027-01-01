@@ -7,6 +7,8 @@ opacity, using unmodified raw samples. Never invert the whole image twice.
 import numpy as np
 
 import engine55
+import edge_transmission
+import surfaces
 import pixel_trace as audit
 from rim_geometry import Contour
 
@@ -139,7 +141,7 @@ def _profile(d,t,raw,pred,opacity,noise,hint):
     return loc,base[i]+alpha*stripe,stripe
 
 
-def _estimate(side,sl,raw,pixels,opacity,grid,hint):
+def _estimate(side,sl,raw,pixels,opacity,grid,hint,*,flat=False):
     t,d,y,x=side.t[sl],side.d[sl],side.y[sl],side.x[sl]
     g=raw[sl]
     fit=_backing(t,d,y,x,g,opacity,grid)
@@ -149,6 +151,18 @@ def _estimate(side,sl,raw,pixels,opacity,grid,hint):
     solution=_profile(d,t,g,pred,opacity,noise,hint)
     if solution is None:
         return
+    if flat:
+        # A single aligned row of ink can satisfy the sampled tail of a
+        # border profile. Check for extra absorption on the preceding row
+        # too. A bright outer overshoot belongs to the signed rim check.
+        start=(d>.14)&(d<1.18)
+        front=(d> -1.75)&(d<-.73)
+        if start.sum()>=6:
+            base=pred[start]*(1.-opacity*engine55.cdf(d[start]/engine55.SIGMA))
+            if np.median(base-g[start])<max(1.65,.56*noise):
+                return
+        if front.sum()>=6 and np.median(g[front]-pred[front])>max(3.5,.8*noise):
+            return
     loc,alpha,stripe=solution
     old=pixels[sl][loc]
     new=g[loc]/(1.-alpha)
@@ -170,7 +184,12 @@ def analyze_contour(raw,pixels,coverage,contour,opacity,report,*,edge_hint=None,
     checked=accepted=count=0
     used=set(report.get('border_sides',()))
     result=pixels
+    if report.get('v2_algorithm')==surfaces.GRID:
+        result=edge_transmission.refine(raw,pixels,coverage,contour,opacity,report,write,grid)
+        audit.record('transmission',result)
     if not .12<opacity<.85:
+        if result is not pixels:
+            contour.border_fixed=result!=pixels
         return result
     for side in contour.sides:
         t=side.t
@@ -178,6 +197,8 @@ def analyze_contour(raw,pixels,coverage,contour,opacity,report,*,edge_hint=None,
             continue
         pos=side.y,side.x
         allowed=(coverage[pos]>0.)&(side.d> -1.45)&(side.d<3.4)
+        if result is not pixels:
+            allowed&=result[pos]==pixels[pos]
         if write is not None:
             allowed&=write[pos]>0.
         if not allowed.any():
@@ -193,7 +214,8 @@ def analyze_contour(raw,pixels,coverage,contour,opacity,report,*,edge_hint=None,
             if not allowed[sl].any():
                 continue
             checked+=1
-            step=_estimate(side,sl,src,base,opacity,grid,edge_hint)
+            step=_estimate(side,sl,src,base,opacity,grid,edge_hint,
+                           flat=report.get('v2_algorithm')=='flat')
             if step is None:
                 continue
             blend=engine55.unit(1.-abs(t[sl]-mid)*2./span)

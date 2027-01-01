@@ -180,4 +180,3 @@ def likely_stroke(region):
     width=min(region.w,region.h)
     aspect=max(region.w,region.h)/max(1.,width)
     return (width<7.5 and aspect>16.) or (width<10 and aspect>28.)
-

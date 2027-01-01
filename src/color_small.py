@@ -67,8 +67,13 @@ def _fit(side, y, data):
     return float(shift.flat[k]), float(sigma.flat[k])
 
 
-def coverage(y, depth, contour, coords, data, report):
-    fits = [_fit(s, y, data) for s in contour.sides]
+def profiles(y, contour, data):
+    return tuple(_fit(s, y, data) for s in contour.sides)
+
+
+def coverage(y, depth, contour, coords, data, report, *, fits=None):
+    if fits is None:
+        fits = profiles(y, contour, data)
     report.update(color_small=True, color_fits=[[round(a, 3), round(b, 3)] for a, b in fits])
     # 凸轮廓在拐角处同时受两条边影响。凹多边形仍按最近实边和有符号距离处理。
     if len(fits) == len(coords) and cv2.isContourConvex(np.asarray(coords, dtype='f')):

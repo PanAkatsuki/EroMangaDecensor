@@ -10,10 +10,12 @@ import algorithms
 import pixel_trace
 import surfaces
 from ui_locale import tr
+from diagnostic_words import note
 
 
 from halftone_pipeline import GROUPS, OWNER, PHASE_WRITES
 from halftone_steps import MODULES, word, status, details
+from v2_steps import CONTOUR_STEPS, contour_rows, title as step_title
 
 BG, PANEL, FIELD, LINE = '#10171f', '#192430', '#0b121a', '#314252'
 TEXT_FG, MUTED, MINT = '#edf3fa', '#abbccd', '#7ae1cd'
@@ -96,7 +98,10 @@ class Inspector:
         self.ed,self.font=ed,font
         w=self.win=tk.Toplevel(ed.root,bg=BG)
         w.title('EroMangaDecensor  ·  '+word('title'))
-        w.geometry(f'{min(1120,w.winfo_screenwidth()-40)}x{min(764,w.winfo_screenheight()-88)}')
+        sw,sh=w.winfo_screenwidth(),w.winfo_screenheight()
+        width=min(sw-40,max(1120,min(1640,round(sw*.68))))
+        height=min(sh-88,max(764,min(1100,round(sh*.8))))
+        w.geometry(f'{width}x{height}')
         w.minsize(800,520)
         w.transient(ed.root)
         w.protocol('WM_DELETE_WINDOW',self.close)
@@ -118,6 +123,8 @@ class Inspector:
         self.drag=self.pin=self.hover=None
         self.pan=np.zeros(2)
         self.rows=[]
+        self.row_height={}
+        self.pixel_names=[]
         self.image=None
         self.ready=None
         self.status=word('waiting')
@@ -132,7 +139,7 @@ class Inspector:
         self.meta.pack(side='left',padx=16)
         body=tk.Frame(w,bg=BG)
         body.pack(fill='both',expand=True,padx=12,pady=(0,12))
-        left=tk.Frame(body,bg=PANEL,width=290)
+        self.left=left=tk.Frame(body,bg=PANEL,width=290)
         left.pack(side='left',fill='y')
         left.pack_propagate(False)
         heading=tk.Frame(left,bg=PANEL)
@@ -182,7 +189,7 @@ class Inspector:
         self.backward=self.button(switch,'↑',lambda:self.navigate(-1),'right')
         self.position=self.label(switch,'',12,MINT)
         self.position.pack(side='right',padx=6)
-        self.info=self.label(right,'',13,TEXT_FG,True,anchor='w')
+        self.info=self.label(right,'',13,TEXT_FG,True,anchor='w',justify='left')
         self.info.pack(fill='x',padx=14,pady=(1,6))
         bottom=tk.Frame(right,bg=PANEL)
         bottom.pack(side='bottom',fill='x',padx=13,pady=(8,10))
@@ -197,7 +204,12 @@ class Inspector:
         tabs.pack(fill='x',pady=(5,4))
         self.tabs={k:self.button(tabs,word(k),lambda k=k:self.show_tab(k))
                    for k in ('rules','values')}
-        for button in self.tabs.values():button.config(pady=3)
+        self.unpin=self.button(tabs,note('unlock'),lambda:self.lock(None),'right')
+        self.filters['point']=self.button(tabs,note('point'),self.point_filter,'right')
+        for button in (*self.tabs.values(),self.filters['point'],self.unpin):
+            button.config(pady=3,padx=6)
+        self.unpin.config(state='disabled')
+        self.filters['point'].config(state='disabled')
         history_box=tk.Frame(bottom,bg=PANEL)
         history_box.pack(fill='x')
         self.history=tk.Text(history_box,bg=PANEL,fg=TEXT_FG,font=(font,-13),wrap='word',width=1,
@@ -210,10 +222,22 @@ class Inspector:
                                  wrap='word',height=5,width=1,bd=0,highlightthickness=0,
                                  state='disabled',cursor='arrow')
         self.explanation.tag_configure('tag',foreground=MINT,font=(font,-13,'bold'))
+        self.edge_rows={}
+        self.explanation.tag_configure('used',foreground=MINT)
+        self.explanation.tag_configure('edge_focus',background=LINE)
+        self.explanation.bind('<Motion>',self.locate_edge)
+        self.explanation.bind('<Leave>',lambda e:self.locate_edge())
+        self.explanation.bind('<MouseWheel>',lambda e:self.locate_edge())
         self.scroll_text=scroll_text
         self.show_tab('rules')
         self.history.tag_configure('current',foreground=MINT)
-        self.note=self.label(bottom,word('guide'),12,anchor='w')
+        self.history.tag_configure('step',underline=True)
+        self.history.tag_configure('later',foreground=MUTED)
+        self.history.tag_configure('last',foreground='#ffd96a')
+        self.history.tag_bind('step','<Enter>',lambda e:self.history.config(cursor='hand2'))
+        self.history.tag_bind('step','<Leave>',lambda e:self.history.config(cursor='arrow'))
+        self.history.tag_bind('step','<Button-1>',self.follow_record)
+        self.note=self.label(bottom,word('guide'),12,anchor='w',justify='left')
         self.note.pack(fill='x',pady=(5,0))
         self.canvas=c=tk.Canvas(right,bg=FIELD,highlightthickness=0,bd=0,width=10,height=10,cursor='crosshair')
         c.pack(fill='both',expand=True)
@@ -223,8 +247,22 @@ class Inspector:
         c.bind('<Button-1>',self.press)
         c.bind('<B1-Motion>',self.move)
         c.bind('<ButtonRelease-1>',self.release)
+        self.compact=[b for row in (bar,switch) for b in row.winfo_children() if isinstance(b,tk.Button)]
+        right.bind('<Configure>',self.resize)
         self.highlight()
         self.poll()
+
+    def resize(self,event):
+        # Reserve room for the image on short displays. Longer explanations
+        # and the pixel list share the same scrollbar on every display.
+        w,h=event.width,event.height
+        rows=max(4,min(13,4+(h-440)//62))
+        for area in (self.explanation,self.history):area.config(height=rows)
+        for label in (self.info,self.note):label.config(wraplength=max(180,w-30))
+        for b in self.compact:b.config(padx=4 if w<540 else 8,pady=4 if h<540 else 6)
+        width=min(374,290+max(0,self.win.winfo_width()-930)//4)
+        self.left.config(width=width)
+        self.tip.config(wraplength=width-28)
 
     def label(self,parent,text,size=13,color=MUTED,bold=False,**kw):
         return tk.Label(parent,text=text,bg=parent['bg'],fg=color,bd=0,
@@ -271,6 +309,10 @@ class Inspector:
         if key!=self.key:
             self.key=key
             self.trace=self.image=self.comparison=self.pin=self.hover=self.drag=None
+            self.pixel_names=[]
+            if self.filter=='point':self.filter='all'
+            self.unpin.config(state='disabled')
+            self.filters['point'].config(state='disabled')
             self.views['weights'].config(state='disabled')
             if self.view=='weights':self.view='split'
             self.update_legend()
@@ -351,11 +393,11 @@ class Inspector:
         if self.layout==key:return
         self.layout=key
         if key=='stage_view':
+            if self.filter=='point':self.filter='all'
             self.selected=self.owner.get(self.selected,self.selected)
         elif (self.selected in self.groups or self.selected=='adaptive') and self.trace is not None:
             ran=self.trace.ran[self.selected]
             self.selected=next((k for k in ran if self.trace.count(k)),ran[0] if ran else 'final')
-        self.tip.config(text=word('stage_tip' if key=='stage_view' else 'unique'))
         self.set_filter(self.filter)
 
     def is_phase_map(self):
@@ -363,11 +405,35 @@ class Inspector:
                 and self.trace.phase_weights is not None)
 
     def set_filter(self,key):
+        if key=='point':
+            if not self.pixel_names:return
+            self.layout='timeline'
+            self.tip.config(text=note('links'))
+            if self.selected not in self.pixel_names:self.selected=self.pixel_names[0]
+        else:
+            tip='flat_tip' if self.trace is not None and self.trace.flat else 'stage_tip'
+            self.tip.config(text=word(tip if self.layout=='stage_view' else 'unique'))
         self.filter=key
         self.highlight()
         self.steps.yview_moveto(0.)
         self.draw_steps()
         self.choose(self.selected if self.selected in self.rows else 'final')
+
+    def point_filter(self):
+        if not self.pixel_names:return
+        self.set_filter('all' if self.filter=='point' else 'point')
+        self.show_tab('values')
+
+    def follow_record(self,event):
+        # A group may merge two separate writes. Follow the actual leaf.
+        tags=self.history.tag_names(f'@{event.x},{event.y}')
+        name=next((tag[5:] for tag in tags if tag.startswith('jump:')),None)
+        if name and name in self.pixel_names:
+            self.layout='timeline'
+            if self.filter!='point':self.tip.config(text=word('unique'))
+            self.pick(name)
+            self.show_tab('rules')
+        return 'break'
 
     def show_final(self):
         if self.trace is None:return
@@ -393,17 +459,54 @@ class Inspector:
         active.config(yscrollcommand=self.scroll_text.set)
         self.scroll_text.config(command=active.yview)
         self.highlight()
+        if hasattr(self,'note'):self.update_hint()
+
+    def update_hint(self):
+        if self.tab=='rules' and self.edge_rows and self.image is not None:
+            hint=tr('将鼠标移到某一行，可在预览中定位该边。')
+        elif self.pixel_names and self.tab=='values':hint=note('links')
+        elif self.view=='weights' and not self.is_phase_map():hint=word('delta_tip')
+        elif self.pin is not None:hint=word('pin')
+        else:hint=word('slide' if self.comparison is not None else 'guide')
+        self.note.config(text=hint)
+
+    def locate_edge(self,event=None):
+        # Show the real segment only while the user points to its row.
+        # This overlay never alters the before/after images or pixel masks.
+        if not self.edge_rows:return
+        c,text=self.canvas,self.explanation
+        c.delete('edge_focus')
+        text.tag_remove('edge_focus','1.0','end')
+        if event is None or self.image is None or self.trace is None:return
+        row=int(text.index(f'@{event.x},{event.y}').split('.')[0])
+        side=self.edge_rows.get(row)
+        if side is None:return
+        text.tag_add('edge_focus',f'{row}.0',f'{row}.end')
+        origin=np.array([self.trace.left,self.trace.top])
+        ends=self.pan+(np.array([side['a'],side['b']])-origin)*self.scale
+        color=MINT if side['pixels'] else '#ffd96a'
+        for ink,width in ((FIELD,4),(color,2)):
+            c.create_line(*ends.ravel(),fill=ink,width=width,tags='edge_focus')
 
     def explain(self):
         text=self.explanation
+        self.edge_rows.clear()
         text.config(state='normal')
         text.delete('1.0','end')
         if self.trace:
-            data=details(self.trace,self.selected)
+            data=self.decision
             for i,(key,line) in enumerate(zip(('why','when','how'),(data[2],data[0],data[1]))):
                 if i:text.insert('end','\n')
                 text.insert('end',word(key)+'   ','tag')
                 text.insert('end',line)
+            if self.selected in CONTOUR_STEPS:
+                # Logical lines stay stable when the user scrolls or wraps text.
+                entries={label:side for side,label in contour_rows(self.trace.facts,self.selected)}
+                for row,line in enumerate(data[2].splitlines(),1):
+                    if line in entries:
+                        self.edge_rows[row]=entries[line]
+                        if entries[line]['pixels']:
+                            text.tag_add('used',f'{row}.0',f'{row}.end')
         text.yview_moveto(0.)
         text.config(state='disabled')
 
@@ -426,6 +529,7 @@ class Inspector:
         c.delete('all')
         self.rows=[]
         self.row_y={}
+        self.row_height={}
         if t is None:return
         w=c.winfo_width()
         self.final_btn.config(text=word('final')+f"    {t.count('final'):,} px",
@@ -434,7 +538,9 @@ class Inspector:
             if self.filter=='changed':return bool(t.count(k))
             if self.filter=='ran':return bool(t.ran[k]) if k in t.ran else k in t.history
             return True
-        if self.layout=='timeline':
+        if self.filter=='point':
+            order=self.pixel_names
+        elif self.layout=='timeline':
             order=[k for k in t.history if visible(k)]
             if self.filter=='all':
                 order.extend(k for k in self.owner if k not in t.history)
@@ -447,7 +553,7 @@ class Inspector:
                 if not show:continue
                 order.append(g)
                 if g in self.expanded:order.extend(show)
-        total=max(1,int(t.owned.sum()))
+        total=max(1,t.facts['owned'])
         y=0
         for k in order:
             self.rows.append(k)
@@ -457,10 +563,25 @@ class Inspector:
             color={'changed':MINT,'analysis':'#8abaff','still':MUTED,'off':'#8192a5'}[state]
             header=k in self.groups
             indent=36 if self.layout=='stage_view' and not header else 24
-            c.create_rectangle(0,y,w,y+33,fill='#244449' if selected else '#1d2e3b' if header else FIELD,outline='')
-            if selected:c.create_rectangle(0,y,3,y+33,fill=MINT,outline='')
-            layer=t.layers.get(k)
-            hit=self.pin and layer and layer.values(self.pin[1]*t.shape[1]+self.pin[0]) is not None
+            hit=k in self.pixel_names or any(key in self.pixel_names for key in t.ran.get(k,()))
+            label=step_title(t,k,word)
+            if header:label=f'{list(self.groups).index(k)+1:02d}  '+label
+            elif self.layout=='timeline' and k in t.order:label=f'{t.order[k]:02d}  '+label
+            value=f'{t.count(k):,}' if state=='changed' else word(state)
+            metric=c.create_text(w-10,y+16,text=value,anchor='e',fill=color,font=(self.font,-12))
+            # Use the real localized glyph widths. A long label can wrap
+            # without colliding with its own count or the next row.
+            available=max(95,c.bbox(metric)[0]-indent-7)
+            title=c.create_text(indent,y+16,text=label,anchor='w',width=available,
+                                fill=TEXT_FG if state!='off' else color,
+                                font=(self.font,-12,'bold' if selected or header else 'normal'))
+            _,a,_,b=c.bbox(title)
+            height=self.row_height[k]=max(33,b-a+10)
+            c.move(title,0,(height-33)//2)
+            c.move(metric,0,(height-33)//2)
+            rect=c.create_rectangle(0,y,w,y+height,fill='#244449' if selected else '#1d2e3b' if header else FIELD,outline='')
+            c.tag_lower(rect)
+            if selected:c.create_rectangle(0,y,3,y+height,fill=MINT,outline='')
             if header:
                 pts=(8,y+13,18,y+13,13,y+19) if k in self.expanded else (10,y+11,16,y+16,10,y+21)
                 c.create_polygon(*pts,fill='#ffd96a' if hit else MINT)
@@ -468,22 +589,16 @@ class Inspector:
                 c.create_polygon(indent-10,y+10,indent-4,y+16,indent-10,y+22,indent-16,y+16,fill='#ffd96a')
             else:
                 c.create_oval(indent-13,y+14,indent-7,y+20,fill=color if state in ('changed','analysis') else '',outline=color)
-            label=word(k)
-            if header:label=f'{list(self.groups).index(k)+1:02d}  '+label
-            c.create_text(indent,y+16,text=label,anchor='w',fill=TEXT_FG if state!='off' else color,
-                          font=(self.font,-12,'bold' if selected or header else 'normal'))
-            value=f'{t.count(k):,}' if state=='changed' else word(state)
-            c.create_text(w-10,y+16,text=value,anchor='e',fill=color,font=(self.font,-12))
+            y+=height
             if state=='changed' and t.count(k):
-                c.create_rectangle(24,y+30,24+max(2,(w-35)*t.count(k)/total),y+32,fill='#418477',outline='')
-            y+=33
+                c.create_rectangle(24,y-3,24+max(2,(w-35)*t.count(k)/total),y-1,fill='#418477',outline='')
         self.content_height=y
         c.config(scrollregion=(0,0,w,y))
 
     def choose_row(self,event):
         pos=self.steps.canvasy(event.y)
         for name,y in self.row_y.items():
-            if y<=pos<y+33:
+            if y<=pos<y+self.row_height[name]:
                 if name in self.groups:
                     if name in self.expanded:self.expanded.remove(name)
                     else:self.expanded.add(name)
@@ -505,6 +620,7 @@ class Inspector:
         self.update_legend()
         self.highlight()
         self.draw_steps()
+        self.decision=details(self.trace,self.selected)
         self.explain()
         self.position.config(text='')
         if name in self.rows:
@@ -512,21 +628,27 @@ class Inspector:
             self.position.config(text=f'{i+1} / {len(self.rows)}')
             top=self.steps.canvasy(0)
             y=self.row_y[name]
-            if y<top or y+33>top+self.steps.winfo_height():
+            if y<top or y+self.row_height[name]>top+self.steps.winfo_height():
                 self.steps.yview_moveto(max(y-58,0)/self.content_height)
         state=self.state(name)
         t=self.trace
         if self.view=='weights' and phase:
             info=word('weighted',f"{t.facts['phase_weighted']:,}")+'   ·   '+word('phase_result',f"{t.count('adaptive'):,}")
         elif state=='changed':
-            share=f'{t.count(name)/max(1,int(t.owned.sum())):.1%}'
+            share=f"{t.count(name)/max(1,t.facts['owned']):.1%}"
             info=f'{t.count(name):,} px   ·   '+tr('占本框 {0}',share)
+            if t.later.get(name):info+='   ·   '+note('revisited',f'{t.later[name]:,}')
         else:
             info=word(state)
-        self.info.config(text=word(name)+'    '+info)
+        prefix=note('step_number',t.order[name])+'   ·   ' if name in t.order else ''
+        self.info.config(text=prefix+step_title(t,name,word)+'    '+info)
         self.comparison=None
         self.sliding=False
         self.status=word('notrun')
+        if state=='off':
+            gate,_,why=self.decision
+            self.status=why.splitlines()[0]+'\n\n'+word('when')+'   '+gate
+            if self.pin is not None:self.show_tab('rules')
         if self.view=='split':
             pair=t.pair(name)
             self.image=Image.fromarray(pair[0]) if pair is not None else None
@@ -554,8 +676,10 @@ class Inspector:
         c.delete('all')
         w,h=c.winfo_width(),c.winfo_height()
         if self.image is None:
-            c.create_text(w/2,h/2,text=self.status,width=max(120,w-30),fill=MUTED,
-                          font=(self.font,-14),justify='center')
+            item=c.create_text(w/2,h/2,text=self.status,width=max(120,w-30),fill=MUTED,
+                               font=(self.font,-14),justify='center')
+            if c.bbox(item)[1]<4:
+                c.itemconfigure(item,text=self.status.split('\n\n')[0])
             return
         iw,ih=self.image.size
         size=np.array([w,h])
@@ -617,9 +741,7 @@ class Inspector:
         t=self.trace
         self.history.config(state='normal')
         self.history.delete('1.0','end')
-        self.note.config(text=word('delta_tip') if self.view=='weights' and not self.is_phase_map() else
-                         word('pin') if self.pin is not None else
-                         word('slide') if self.comparison is not None else word('guide'))
+        self.update_hint()
         self.coord.config(text='')
         if point is not None and t is not None:
             x,y=point
@@ -635,17 +757,36 @@ class Inspector:
                 self.history.insert('end',word('phase_line' if t.facts.get('phase_verified') else 'weight_line',f'{base:.1%}',f'{extra:.1%}',f'{base+extra:.1%}')+'\n')
             self.coord.config(text=coord)
             a,b=t.original[y,x],t.image[y,x]
-            self.history.insert('end',f'RGB   {_value(a)}  →  {_value(b)}\n')
             items=list(t.pixel(x,y))
+            summary=f'RGB   {_value(a)}  →  {_value(b)}'
+            if items:
+                summary+='   ·   '+note('step_total',len(items))
+                if np.array_equal(a,b):summary+='   ·   '+note('same')
+            self.history.insert('end',summary+'\n')
+            if t.flat:
+                import flat_verdict
+                for line in flat_verdict.describe(t,x,y,word):
+                    self.history.insert('end',line+'\n','last')
+            if t.deferred is not None:
+                for bit,key in ((1,'kept'),(2,'conflict')):
+                    if t.deferred[y,x]&bit:self.history.insert('end',note(key)+'\n','last')
             if not items:
-                self.history.insert('end',word('untouched') if t.owned[y,x] else word('other'))
+                message=note('lost') if t.replaced[y,x] else word('untouched') if t.owned[y,x] else word('other')
+                self.history.insert('end',message)
             for i,(name,(a,b)) in enumerate(items):
-                if i:self.history.insert('end','    ·    ')
-                self.history.insert('end',f'{word(name)}  {_value(a)} → {_value(b)}',
-                                    'current' if self.selected in (name,self.owner.get(name)) or (self.selected=='adaptive' and name in PHASE_WRITES) else '')
+                if i:self.history.insert('end','\n')
+                selected=self.selected in (name,self.owner.get(name)) or (self.selected=='adaptive' and name in PHASE_WRITES)
+                tags=('current',) if selected else ()
+                links=('step','jump:'+name) if self.pin is not None else ()
+                self.history.insert('end',f'{t.order[name]:02d}   {word(name)}',tags+links)
+                self.history.insert('end',f'    {_value(a)} → {_value(b)}    ',tags)
+                last=i==len(items)-1
+                self.history.insert('end',note('last' if last else 'again'),'last' if last else 'later')
         else:
             self.history.insert('end',word('diff')+'    ·    '+word('hint'))
         self.history.yview_moveto(0.)
+        if self.pin and self.selected in self.pixel_names:
+            self.history.see(self.history.tag_ranges('jump:'+self.selected)[0])
         self.history.config(state='disabled')
 
     def motion(self,e):
@@ -685,10 +826,19 @@ class Inspector:
             return
         if self.drag and max(abs(np.array([e.x,e.y])-self.drag[0]))<=3:
             pt=self.pixel_at(e)
-            self.pin=None if pt==self.pin else pt
-            self.show_tab('values' if self.pin else 'rules')
-            self.hover=pt
-            self.draw_steps()
-            self.marker(pt)
-            self.describe(pt)
+            self.lock(None if pt==self.pin else pt,pt)
         self.drag=None
+
+    def lock(self,point,hover=None):
+        self.pin=point
+        self.hover=hover
+        self.pixel_names=self.trace.pixel_steps(point) if self.trace else []
+        self.unpin.config(state='normal' if point is not None else 'disabled')
+        self.filters['point'].config(state='normal' if self.pixel_names else 'disabled')
+        self.show_tab('values' if point is not None else 'rules')
+        if self.filter=='point':
+            self.set_filter('point' if self.pixel_names else 'all')
+        else:
+            self.draw_steps()
+        self.marker(point or hover)
+        self.describe(point or hover)

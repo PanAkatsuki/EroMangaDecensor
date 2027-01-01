@@ -256,4 +256,3 @@ def test(base,exe):
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
         test(Path(tmp),Path(sys.argv[1]).resolve() if len(sys.argv)>1 else None)
-

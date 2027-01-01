@@ -1,5 +1,6 @@
 """Color-only stage catalogue. Analysis steps never count as pixel edits."""
 import ui_locale
+from diagnostic_words import note
 
 GROUPS = {
     'rgb_measure': ('rgb_palette','rgb_meter','rgb_gradient','rgb_coverage','rgb_grid','rgb_calibrate'),
@@ -142,6 +143,7 @@ def details(t,name,state,word):
         _,gate,how=RULES[name]
         condition,method=text(gate),text(how)
     items=[word('applied',f"{t.count(name):,}") if state=='changed' else word(state)]
+    decoder={'response':'rgb_response','ink_curve':'rgb_tone','direct':'rgb_direct'}.get(r.get('color_model'))
     if name in GROUPS:
         items.append(word('stage_count',len(t.ran[name]),len(GROUPS[name])))
     if r.get('color_skip'):
@@ -157,8 +159,12 @@ def details(t,name,state,word):
             items.append(word('no_period'))
         elif name=='rgb_grid':
             items.append(word('geometry'))
+        elif decoder and name in ('rgb_tone','rgb_direct','rgb_response','rgb_local','rgb_chroma','rgb_join','rgb_partial'):
+            items.append(note('decoder',label(decoder)))
         else:
             items.append(label('rgb_other'))
+    if decoder and name in ('rgb_decode','final'):
+        items.append(note('decoder',label(decoder)))
     if name in ('rgb_measure','rgb_palette','final'):
         items.append(label('rgb_single' if f.get('toned') else 'rgb_full'))
     if name in ('rgb_measure','rgb_meter','final') and 'color_samples' in r:

@@ -129,4 +129,3 @@ if __name__=='__main__':
     with mp.Pool(5) as pool:
         for n,j in enumerate(pool.imap_unordered(batch,tasks),1):
             if n%8==0 or n==1:print(n,'batches',round(time.perf_counter()-t,2),flush=True)
-

@@ -395,5 +395,3 @@ class Patch:
         if not (-margin <= u < w+margin and -margin <= v < h+margin):
             return False
         return bool(self.mask[max(0,v-margin):v+margin+1, max(0,u-margin):u+margin+1].any())
-
-

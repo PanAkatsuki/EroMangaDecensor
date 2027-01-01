@@ -1,4 +1,4 @@
-# Building EroMangaDecensor v2.0
+# Building EroMangaDecensor v3.0
 
 [Back to the editor guide](README.md) · [简体中文构建说明](docs/Build.zh-CN.txt)
 
@@ -13,7 +13,7 @@ $py = ".\.venv\Scripts\python.exe"
 & $py src/EroMangaDecensor.py --version
 & $py run_checks.py
 & $py build_windows.py
-& $py run_checks.py --exe .\dist\EroMangaDecensor-v2.0.exe
+& $py run_checks.py --exe .\dist\EroMangaDecensor-v3.0.exe
 ```
 
 Use `requirements.txt` for editing or running the application without building the executable. The build requirements include those runtime dependencies. The build script packages six model archives, including `context.npz`, along with the application icon, license and notices. Do not rename or move individual modules before building.

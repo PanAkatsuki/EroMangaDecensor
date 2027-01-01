@@ -2,6 +2,15 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [User guide](README.md)
 
+## v3.0 — Flat restoration, pixel history and multi-box editing
+
+- **Flat** follows narrow, rotated and irregular outlines to find bright fringes and dark seams. It compares proposed corrections for each pixel against local shading, noise and pen strokes. If the evidence is weak, it keeps the initial estimate.
+- Automatic opacity now checks for clipped highlights and edge errors before applying a change. Manual opacity stays fixed.
+- In **Pixel inspector**, open **Final quality check → Per-pixel selection** to see how many pixels had competing corrections. Click a pixel and open **Pixel history** to see the candidates, the chosen method and the reason.
+- Select boxes with **Ctrl+click**, **Shift+click** or **Ctrl+A**. Move or delete them together, or change their algorithm and opacity. **Apply to page** copies the gold box’s settings without moving or reshaping any boxes. Automatic opacity is still measured separately for each box. **Ctrl+Z** undoes the entire edit.
+- **Halftone** compares two independent estimates of the local screen pattern. **Color** samples the visible sections of edges clipped by the page boundary. Preview, inspection and export now use the same page renderer.
+- The default profile shares the v2.0 annotation library. Existing boxes and manual settings carry over. Resuming a batch keeps completed pages and uses v3.0 for the remaining pages. Export the whole book to a new folder to compare results.
+
 ## v2.0 — Three restoration algorithms and smarter box detection
 
 - Choose Flat, Halftone or Color for the book. Individual boxes can follow the book or keep a separate choice. Flat is the default on a fresh installation.

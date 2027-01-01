@@ -145,4 +145,3 @@ def train(dest,count=5400,epochs=32):
             np.savez(dest/'texture.npz',**params)
         if e%3==0 or e==epochs-1:print(e+1,round(score,3),round(time.perf_counter()-start,1),flush=True)
 if __name__=='__main__':train(Path(sys.argv[1]))
-

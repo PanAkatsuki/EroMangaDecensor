@@ -282,5 +282,3 @@ def grow(g,c,t,n,w,h,ratio,a):
     center=c+shift[:,None]*t
     take=(width>=h*.97)&(width>11)&(abs(shift)<w*.55+width*.44)&(width>np.minimum(.42*w,24.))
     return np.column_stack((center,width,h,a))[take]
-
-

@@ -342,5 +342,3 @@ def combine(im, primary, held, additions):
         if not any(same_patch(r,x) or end_fragment(r,x) for x in promoted):
             pending.append((r,why))
     return tuple(sorted(accepted,key=lambda r:(r.y,r.x))),tuple(pending)
-
-

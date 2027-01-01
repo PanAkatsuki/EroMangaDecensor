@@ -2,7 +2,9 @@
 
 English · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
-**v2.0 · [Download for Windows x64](https://github.com/PanAkatsuki/EroMangaDecensor/releases/download/v2.0/EroMangaDecensor-v2.0-Windows-x64.zip) · Offline · [GPL-3.0-only](LICENSE)**
+**v3.0 · [Download for Windows x64](https://github.com/PanAkatsuki/EroMangaDecensor/releases/download/v3.0/EroMangaDecensor-v3.0-Windows-x64.zip) · [Release notes](https://github.com/PanAkatsuki/EroMangaDecensor/releases/tag/v3.0) · [GPL-3.0-only](LICENSE)**
+
+v3.0 rebuilds **Flat** restoration. Edge corrections now start from the same image and share measurements of local tone, noise and pen strokes. The editor compares proposals for each pixel and keeps the initial reconstruction when the evidence is weak. Existing boxes and manual opacity settings still apply.
 
 > [!IMPORTANT]
 > EroMangaDecensor is designed for **semi-transparent black bars** commonly found in commercial manga. It works only where the underlying artwork is still visible. **It cannot restore artwork hidden by opaque black bars (common in doujinshi) or by mosaic pixelation.**
@@ -23,7 +25,7 @@ Open `EroMangaDecensor_Sample` to compare the screentone patterns and edges befo
 
 ## Try one page
 
-1. Extract `EroMangaDecensor-v2.0-Windows-x64.zip` and run `EroMangaDecensor-v2.0.exe`. Python and all six models are included. See [**Releases**](https://github.com/PanAkatsuki/EroMangaDecensor/releases) for published builds.
+1. Extract `EroMangaDecensor-v3.0-Windows-x64.zip` and run `EroMangaDecensor-v3.0.exe`. Python and all six models are included. See [**Releases**](https://github.com/PanAkatsuki/EroMangaDecensor/releases) for published builds.
 2. Press **Ctrl+O** to open an image. Choose the settings below. On a new installation the interface starts in English. The language menu offers English, Simplified Chinese and Japanese.
 3. Press **A** to detect regions. Double-click a missed bar or press **N** to draw one. Fit the inner outline to the bar and use the outer outline to limit the repair area.
 4. Hold **Space** to see the original. Check thin strokes, highlights and the edges of the bar at full size. Press **Ctrl+Shift+S** to export. **F1** shows shortcuts and license notices.
@@ -37,6 +39,15 @@ Select a box and press **Ctrl+D** or click **Duplicate**. Drag the selected copy
 | Full color or colored ink such as purple or orange | **Color** | Local hue, highlights and gradients |
 
 Set **Book** first. In the **Box** menu, keep the book setting or select a specific algorithm. An explicit choice stays with that box when the default changes. Flat and Halftone check for extra darkening along individual segments of the inner contour. No separate border switch is needed. Inspect the detections before exporting, as artwork may be selected or a bar missed.
+
+### Edit multiple boxes on a page
+
+On the canvas or in the list, **Ctrl+click** a box to add it to or remove it from the selection. **Shift+click** selects a range by box number. **Ctrl+A** selects every box on the current page. The primary box appears in gold. It’s the last box you added or the endpoint of a range.
+
+- In **Both** mode (**G**), drag a selected box or use the arrow keys to move the selection together. Click a box without holding any keys to return to single selection.
+- Change the algorithm or opacity to update all selected boxes. **Delete** removes the selected boxes.
+- **Apply to page** copies both settings from the primary box to every box on this page. If the primary box follows the book default, all boxes will follow it. Automatic opacity is measured separately for each box. Positions and shapes stay the same.
+- **Ctrl+Z** undoes the entire last edit in one step.
 
 ### Check automatic boxes
 
@@ -67,7 +78,7 @@ Keep the original pages and the entire output folder to resume or revise a batch
 
 Select a box and open **Pixel inspector**. Expand a stage to see its conditions, use the divider to compare both sides and click a pixel for its history. Measurements can run without changing any pixels. Check the final result at 100% zoom.
 
-- **Flat** works best with smooth tones. Inspect smooth areas and lines crossing the outline.
+- For **Flat**, check lines that cross the outline and the surrounding tone. Open **Final quality check → Per-pixel selection** to see how often corrections competed. Click a pixel and open **Pixel history** to see the candidates, the chosen method and the reason for the decision. See [Automatic edge measurement](docs/Bordered.md).
 - **Halftone** measures the local pattern. Compare dots along and across the edge. A weak grid can skip texture recovery while local edge checks still run. See [Halftone processing](docs/Halftone.md) and [Automatic edge measurement](docs/Bordered.md).
 - **Color** checks hue and luminance separately. Look at **Gradient samples** and **Color edges** to check which sides supported the fit. The editor can check local chroma blur on a single-ink page and recover detail in lines crossing a halo.
 
@@ -75,7 +86,7 @@ Select a box and open **Pixel inspector**. Expand a stage to see its conditions,
 
 Use material you have permission to process. Compression, overlapping lines and inaccurate outlines can leave artifacts. Color and flat-shaded pages may need more manual review.
 
-Processing runs locally. Windows stores preferences under `%LOCALAPPDATA%\EroMangaDecensor`. The v2 annotation library is `%LOCALAPPDATA%\EroMangaDecensor\library-v2.sqlite3`. On first use, v2 looks for the v1 `library.sqlite3` in the same directory first and reads it to create a separate copy. The two libraries are independent. Edits made after migration stay in the version that saved them. Batch records can contain local paths. Keep them private.
+Processing runs locally. Windows stores preferences in `%LOCALAPPDATA%\EroMangaDecensor`. By default, v2.0 and v3.0 share `library-v2.sqlite3` in that folder. Close the book in one version before editing it in the other. If the library is missing, the editor looks for the v1 `library.sqlite3` and copies its data into the new library. Subsequent changes do not sync with v1. Batch records can contain local paths. Keep them private.
 
 ## Run from source
 

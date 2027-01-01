@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import numpy as np
 
 import engine55
+from color_samples import windows
 
 
 @dataclass(frozen=True)
@@ -36,17 +37,11 @@ def _segments(raw,contour):
     for side in contour.sides:
         if side.length<20 or side.d.max()<4.4:
             continue
-        # The samples are already ordered along each side. Limit the number
-        # of small solves even for long contours.
-        bins=np.arange(2.,side.length-1.,8.)
-        if len(bins)<3:
-            continue
-        starts=np.searchsorted(side.t,bins)
-        groups=np.linspace(0,len(starts)-2,min(len(starts)-1,64),dtype=int)
-        for group in groups:
-            sl=slice(starts[group],starts[group+1])
+        # Keep one pixel past the last full eight-pixel interval.
+        for group,sl in windows(side,8.,start=2.,tail=9.,limit=64):
             d=side.d[sl]
-            x=np.column_stack((np.ones(len(d)),side.t[sl]-bins[group]-4.,d))
+            center=2.+group*8.+4.
+            x=np.column_stack((np.ones(len(d)),side.t[sl]-center,d))
             rgb=raw[side.y[sl],side.x[sl]]
             outside,inside=d< -2.65,d>2.65
             bg=_plane(x[outside],rgb[outside])
@@ -107,7 +102,9 @@ def measure(raw,contour,baseline,report):
         return baseline,()
     bg=np.stack([s.background for s in segments])
     fg=np.stack([s.observed for s in segments])
-    even=np.array([s.group%2==0 for s in segments])
+    # Alternate *retained* samples in contour order. Long edges are thinned
+    # to 64 groups, so the physical group numbers can all have the same parity.
+    even=np.arange(len(segments))%2==0
     validation=np.empty(len(bg))
     for train in (even,~even):
         fit=_fit(bg[train],fg[train])
@@ -167,12 +164,15 @@ def _profile(segments,prior):
         return params
 
 
-def align(mask,contour,segments,report):
+def align(mask,contour,segments,report,*,fits=None):
     """Recompute accepted sides from original measurements, never from a prior edit."""
+    if fits is None:  # Compatibility for callers using the original four arguments.
+        fits=report['color_fits']
+    summary=[[round(a,3),round(b,3)] for a,b in fits]
     result=mask
     accepted=[]
-    for i,side in enumerate(contour.sides):
-        fit=_profile([s for s in segments if s.side==side.index],report['color_fits'][i])
+    for i,(side,prior) in enumerate(zip(contour.sides,fits)):
+        fit=_profile([s for s in segments if s.side==side.index],prior)
         if fit is None:
             continue
         if result is mask:
@@ -183,12 +183,13 @@ def align(mask,contour,segments,report):
         pos=side.y,side.x
         # Replace the preceding fitted side rather than blending a second
         # time into it. Both estimates share the same fallback at corners.
-        prior_shift,prior_width=report['color_fits'][i]
+        prior_shift,prior_width=prior
         prior_q=engine55.cdf((side.d-prior_shift)/prior_width)
         result[pos]=np.clip(mask[pos]+w*(q-prior_q),0.,1.)
-        report['color_fits'][i]=[round(float(v),4) for v in fit]
+        summary[i]=[round(float(v),4) for v in fit]
         accepted.append(side.index)
     if accepted:
         result[result<.001]=0.
+        report['color_fits']=summary
         report['color_gradient_sides']=accepted
     return result

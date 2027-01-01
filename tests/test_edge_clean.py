@@ -71,4 +71,3 @@ if __name__=='__main__':
     print('type / samples / edge pixels / absolute error before and after / changed / dark reference / improved / worse / worse by >12 / edge MAE')
     for name,z in zip(('lines','dots','hatch','flat','rim'),sums):
         if z[1]:print(name,z.astype(int),np.round(z[2:4]/z[1],4))
-

@@ -207,4 +207,3 @@ def detail(raw,previous,profile,protected,report,neural,lines=True,screen=True,r
     out=np.where(inside,target.clip(0,255),previous)
     if observe and len(sample)>=44:observe('detail_signal',out)
     return out
-

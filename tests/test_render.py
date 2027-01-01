@@ -26,5 +26,3 @@ def differences(left,right,items):
         if diff.ndim==3:diff=diff.any(axis=2)
         counts.append(int(np.count_nonzero(diff & polyshape.raster(q,sl))))
     return False,tuple(counts)
-
-

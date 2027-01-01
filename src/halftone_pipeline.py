@@ -5,7 +5,7 @@ some measurements must see the unfiltered input, e.g. paired edges.
 """
 from dataclasses import dataclass
 import numpy as np
-import thin_strip
+from restoration.strategy import Footprint
 
 GROUPS = {
     'metering': ('meter','small','narrow_meter','peer_meter'),
@@ -62,6 +62,8 @@ class PagePatterns:
         self.local={}
         self.peers=[]
         self.references=[]
+        self.edge_references=[]
+        self.confirmed=set()
 
     def collect(self,index,box,grid,weak):
         location=tuple(map(float,box.center()))
@@ -76,9 +78,12 @@ class PagePatterns:
         if self.weak:
             from page_screen import confirm
             confirm(self.weak,self.peers,settings,measurements)
+            self.confirmed = {i for i in self.weak if settings[i][2] is not None}
         self.references=tuple(self.references)
 
     def attach(self,frame,index,fallback):
+        frame.screen.peer = index in self.confirmed
+        frame.screen.fallback = fallback
         if frame.grid is not None:return
         if index in self.weak:frame.weak_grid=self.weak[index][0]
         if fallback and frame.box.override!=0:
@@ -98,25 +103,25 @@ class FinishPlan:
     def choose(cls,frame,fits,phase_fits):
         report=frame.report
         single=frame.grid is not None and len(fits)==1
-        thin=narrow_candidate(frame.bar[3:])
-        flat=not fits and report['surface_used']=='flat'
+        thin=frame.footprint.narrow
+        flat=not fits and frame.grid is None
         strip=thin and flat and frame.weak_grid is not None
         last=''
         if single:
-            last='paired' if report.get('strip_candidate') else 'band'
+            last='paired' if frame.screen.paired else 'band'
             if not phase_fits and last=='band' and min(frame.bar[3:])<6.5:
                 import micro_strip
                 if micro_strip.eligible(frame):
                     last='micro'
                     thin=True
-        elif (flat and frame.weak_grid is None and report.get('period_fallback')
+        elif (flat and frame.weak_grid is None and frame.screen.fallback
               and not report.get('screen_local_pixels')):
             last='fallback'
         return cls(single,thin,strip,last)
 
 
 def narrow_candidate(sides):
-    return 8. <= min(sides) < 15. or thin_strip.compact(sides)
+    return Footprint.measure(sides).narrow
 
 
 @dataclass(frozen=True)
@@ -145,7 +150,7 @@ def analyze_page(gray,regions,kinds,surface,*,by_algorithm=False):
     """Freeze local readings and grid evidence before any box writes to the page."""
     import inner_tone
     import surfaces
-    from repair import local_patch, geometry, opacity_prior, screen_period
+    from restoration.sampling import local_patch, geometry, opacity_prior, screen_period
     measurements=[]
     settings=[]
     patterns=PagePatterns()
@@ -166,13 +171,17 @@ def analyze_page(gray,regions,kinds,surface,*,by_algorithm=False):
         diagnostics={}
         # Narrow single boxes can independently verify a weak spectrum.
         # Retain the candidate without using it to estimate opacity.
-        narrow = narrow_candidate(local[3:])
+        footprint = Footprint.measure(local[3:])
         eligible = (kind=='uniform' and requested==surfaces.GRID
                     and r.override!=0 and not inner_tone.changed(r))
-        weak=[] if eligible and (len(regions)>=3 or narrow) else None
-        proposals=[] if eligible and thin_strip.compact(local[3:]) else None
+        weak=[] if eligible and (len(regions)>=3 or footprint.narrow) else None
+        proposals=[] if eligible and footprint.compact else None
         step,fallback,grid=surfaces.measure(data,requested,screen_period,sides,diagnostics,
                                             weak=weak,proposals=proposals)
+        if by_algorithm and requested==surfaces.GRID and grid is not None and grid.votes>=4:
+            # Geometry changes disqualify an interior vote, but the frequency
+            # is still a proposal for independent sampling at another edge.
+            patterns.edge_references.append((tuple(map(float,r.center())),grid))
         if grid is None and proposals and not weak:
             # Keep unverified frequencies out of peer voting and metering.
             patterns.local[len(settings)]=proposals[0]
@@ -184,12 +193,21 @@ def analyze_page(gray,regions,kinds,surface,*,by_algorithm=False):
     # A manually selected flat patch must not influence the exposure of a
     # halftone box, even on a mixed page. Color uses its own palette.
     groups=[setting[0] for setting in settings] if by_algorithm else kinds
+    if by_algorithm:
+        # The initial blend and the later Flat consensus must both ignore
+        # hand-set boxes when choosing an automatic exposure.
+        groups=[('manual',i) if group==surfaces.DEFAULT and regions[i].override is not None
+                else group for i,group in enumerate(groups)]
     plans=[]
     for i,((seed,n,step),setting) in enumerate(zip(measurements,settings)):
         if kinds[i]=='color':
             plans.append(None)
             continue
         independent=kinds[i]=='uniform' and setting[0]==surfaces.GRID
+        # A strong Flat measurement belongs to the current contour. Reserve
+        # cross-box evidence for uncertain signals and the explicit peer check.
+        if by_algorithm and setting[0] == surfaces.DEFAULT:
+            independent = n >= 16 or (regions[i].estimate is not None and n > 0)
         reading=meter(i,regions,groups,measurements,independent=independent)
         plans.append(BoxPlan(seed,n,step,setting,reading,setting[2] is None and i in patterns.weak))
     return plans,patterns

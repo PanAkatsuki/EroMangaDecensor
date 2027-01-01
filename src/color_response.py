@@ -3,10 +3,7 @@ from dataclasses import dataclass
 import numpy as np
 import cv2
 import pixel_trace as audit
-
-
-def luma(rgb):
-    return rgb[..., 0]*.299 + rgb[..., 1]*.587 + rgb[..., 2]*.114
+from color_samples import luma, windows
 
 
 def _pairs(raw, contour):
@@ -16,11 +13,11 @@ def _pairs(raw, contour):
         if side.length < 9:
             continue
         rgb = raw[side.y, side.x]
-        z, t = side.d, side.t
-        for start in np.arange(2, side.length-4, 4):
-            ok = (t >= start) & (t < start+4) & (side.end > 1.8)
-            outside = rgb[ok & (z <= -2.) & (z >= -4.5)]
-            inside = rgb[ok & (z >= 2.65) & (z < 5.25)]
+        for _, sl in windows(side, 4., start=2., tail=4.):
+            z = side.d[sl]
+            ok = side.end[sl] > 1.8
+            outside = rgb[sl][ok & (z <= -2.) & (z >= -4.5)]
+            inside = rgb[sl][ok & (z >= 2.65) & (z < 5.25)]
             if min(len(outside), len(inside)) < 6:
                 continue
             a, b = np.median(outside, axis=0), np.median(inside, axis=0)
@@ -110,22 +107,23 @@ def _anchors(raw,core,contour,depth):
         pos=side.y,side.x
         v=raw[pos]
         u=core[pos]
-        z=depth[pos]
-        for start in np.arange(2.,side.length-5.,4.):
-            ok=(side.t>=start)&(side.t<start+4.)&(side.end>1.7)
+        distances=depth[pos]
+        for _,sl in windows(side,4.,start=2.,tail=5.):
+            ok=side.end[sl]>1.7
+            z=distances[sl]
             outside=ok&(z< -2.6)&(z> -5.7)
             inside=ok&(z>2.8)&(z<5.7)
             if min(outside.sum(),inside.sum())<6:
                 continue
-            bg,fg=v[outside],v[inside]
+            bg,fg=v[sl][outside],v[sl][inside]
             color=np.median(bg,axis=0)
             tone=np.median(fg,axis=0)
             if np.median(abs(bg-color))>9. or np.median(abs(fg-tone))>5.:
                 continue
-            error=color-np.median(u[inside],axis=0)
+            error=color-np.median(u[sl][inside],axis=0)
             if abs(error).max()>66. or luma(color)<26. or luma(tone)<4.5:
                 continue
-            samples.append((*tone,side.x[inside].mean(),side.y[inside].mean(),*error))
+            samples.append((*tone,side.x[sl][inside].mean(),side.y[sl][inside].mean(),*error))
     # Bound both the pairwise consistency matrix and tiled pixel queries.
     if len(samples)>192:
         samples=[samples[k] for k in np.linspace(0,len(samples)-1,192,dtype=int)]
@@ -172,10 +170,11 @@ def _ring_profile(y, contour, fits):
     for s, (shift, _) in zip(contour.sides, fits):
         if s.length < 10:
             continue
-        z = s.d - shift
-        v = y[s.y, s.x]
-        for j in np.unique(s.t.astype(int)//7):
-            sel = (s.t >= j*7) & (s.t < j*7+7) & (s.end > 2.)
+        values = y[s.y, s.x]
+        for _, sl in windows(s, 7.):
+            z = s.d[sl] - shift
+            v = values[sl]
+            sel = s.end[sl] > 2.
             a = v[sel & (z < -2.1) & (z > -4.8)]
             b = v[sel & (z > 2.7) & (z < 5.4)]
             if min(len(a), len(b)) < 5:
@@ -350,22 +349,26 @@ def _bridge(raw, base, z, profile, response, scale, ringing, screen):
     return result, np.clip((z-outside)/1.8, 0., 1.)
 
 
-def restore(raw, depth, contour, mask, report, alpha, manual):
+def restore(raw, depth, contour, mask, report, alpha, manual, *, fits=None, screen=None):
     audit.record('rgb_calibrate')
     response = calibrate(raw, contour, alpha)
     if response is None:
         return None
     scale = 1. if manual is None else (1.-alpha)/max(.05, 1.-manual)
-    fits = report['color_fits']
+    # The original seven-argument helper supplied these in the report.
+    if fits is None:
+        fits = report['color_fits']
+    if screen is None:
+        screen = bool(report.get('period_px'))
     z = depth.copy()
     for s, (shift, _) in zip(contour.sides, fits):
         z[s.y, s.x] -= shift
     decoded = response.decode(raw)
     if audit.active():
         audit.color_step('rgb_response',raw+mask[...,None]*(decoded*scale-raw))
-    core = _local(raw,decoded,contour,z,report)*scale
-    result = raw + mask[..., None]*(core-raw)
-    if 'color_local_samples' in report:
+    core = _local(raw,decoded,contour,z,report)
+    result = raw + mask[..., None]*(core*scale-raw)
+    if core is not decoded:
         audit.color_step('rgb_local',result)
     write = mask
     report.update(color_response_samples=response.count,
@@ -374,7 +377,7 @@ def restore(raw, depth, contour, mask, report, alpha, manual):
     edge_fit = _ring_profile(luma(raw), contour, fits)
     if edge_fit is not None:
         profile,ringing = edge_fit
-        result, write = _bridge(raw, result, z, profile, response, scale, ringing, report.get('period_px'))
+        result, write = _bridge(raw, result, z, profile, response, scale, ringing, screen)
         report['color_ringing' if ringing else 'color_seam'] = True
     else:
         # 正常柔边按有效覆盖率反算，避免将部分覆盖的像素当成完整遮罩。

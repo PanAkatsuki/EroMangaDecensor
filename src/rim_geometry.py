@@ -67,6 +67,8 @@ class Contour:
         # Only the current patch owns this mask. Never serialize it into
         # a batch report or share it across neighboring polygon tiles.
         self.border_fixed = None
+        self.responses = None
+        self.optics = None
         if polygon is None:
             x,y,angle,w,h = bar
             c,s = np.cos(np.deg2rad(angle)),np.sin(np.deg2rad(angle))
@@ -76,6 +78,9 @@ class Contour:
             if sum(a*d-b*c for (a,b),(c,d) in poly.edges(q))<0:
                 q = q[::-1]
         self.count = len(q)
+        # The normal strips omit tips. Keep the actual vertices for the
+        # Flat junction pass without changing any existing sampling masks.
+        self.vertices = q
         radius = np.clip(1.65*grid.period,5.8,9.) if grid is not None else 5.8
         pixel,side,t,z,end = _strips(q,shape,radius)
         y,x = np.divmod(pixel,shape[1])

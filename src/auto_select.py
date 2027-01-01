@@ -159,4 +159,3 @@ def scan(im,existing,region,book_level=None,*,use_context=True):
                                            book_level,existing,region)
     found.sort(key=lambda r:(round(r.y),round(r.x)))
     return tuple(found),tuple(waiting)
-

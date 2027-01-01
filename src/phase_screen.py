@@ -43,6 +43,8 @@ def _shift(a, dx, dy):
     # 非循环平移。越过图像或选区的样本由同样平移的有效掩码剔除。
     out = np.zeros_like(a)
     h, w = a.shape
+    if abs(dx)>=w or abs(dy)>=h:
+        return out
     x0, x1 = max(0,-dx), min(w,w-dx)
     y0, y1 = max(0,-dy), min(h,h-dy)
     out[y0:y1,x0:x1] = a[y0+dy:y1+dy,x0+dx:x1+dx]
@@ -100,7 +102,7 @@ def _average(src, usable, pairs, coeff, sigma, noise, period, *, lite=False):
     return unit((total-.45)/1.45)*delta/(total+self_weight)
 
 
-def refine(base, mask, fits, bar, keep, alpha, limit, report, *, continuous=False, lite=False, interior_updates=None, verified_strip=False, verified_outer=None, trace=None, raw_reference=None, gap_updates=None, small_minimum=None):
+def refine(base, mask, fits, bar, keep, alpha, limit, report, *, continuous=False, lite=False, interior_updates=None, verified_strip=False, verified_outer=None, trace=None, raw_reference=None, gap_updates=None, small_minimum=None, predict_lattice=False):
     report.update(phase_pixels=0, phase_grids=[])
     if continuous:
         report.update(phase_rim_pixels=0, phase_paper_pixels=0)
@@ -175,7 +177,7 @@ def refine(base, mask, fits, bar, keep, alpha, limit, report, *, continuous=Fals
         plan=phase_strength.evaluate(src,fit,outer,precision,pairs,_average,usable,depth,
             fade,valid,maps if continuous else None,best,report,continuous=continuous,lite=lite,
             allow_regular=not sections and continuous and lite and len(fits)==1 and interior_updates is not None,
-            verified_outer=verified_outer,trace=trace)
+            verified_outer=verified_outer,trace=trace,predict_lattice=predict_lattice)
         if plan is None:
             continue
         if plan.late is not None:

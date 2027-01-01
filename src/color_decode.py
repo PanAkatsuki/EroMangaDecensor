@@ -6,7 +6,7 @@ import color_chroma
 import color_response
 import color_small
 import color_transmission
-from color_measure import blur
+from color_measure import Aperture, blur
 import pixel_trace as audit
 
 
@@ -56,25 +56,25 @@ def _direct(raw,y,ink,mask,alpha,floor,toned):
     return fixed
 
 
-def decode(raw,y,pal,depth,contour,reading,mask,manual,floor,alpha,report):
-    """Choose a decoder on original samples. No decoder consumes another's RGB output."""
-    if (reading.small is None and reading.count and (not pal.toned or reading.needs_response)
-            and not report.get('color_gradient_fit')):
-        output=color_response.restore(raw,depth,contour,mask,report,reading.measured,manual)
-        if output is not None:
-            report.update(color_toned=False,color_model='response')
-            return output
+def models(pal,reading):
+    """Ordered alternatives. A full-colour retry on an ink page needs proof."""
     if reading.needs_response:
-        return
+        return ('response',) if reading.count else ()
     if pal.toned and not pal.full_chroma:
-        report['color_model']='ink_curve'
-        return _single_ink(raw,y,pal,depth,mask,alpha,floor,reading.small,bool(report['period_px']))
+        return ('ink_curve',)
+    # Segments survive only when the shared RGB model validates on held-out
+    # samples from multiple sides, including when the initial tint already fits.
+    if pal.toned or reading.small is not None or not reading.count or reading.gradient:
+        return ('direct',)
+    return ('response','direct')
 
-    report['color_model']='direct'
+
+def _direct_rgb(raw,y,pal,depth,contour,reading,aperture,report):
+    mask,alpha,floor=aperture.mask,aperture.alpha,aperture.floor
     fixed=_direct(raw,y,reading.ink,mask,alpha,floor,pal.toned)
     audit.color_step('rgb_direct',fixed)
     if reading.gradient:
-        adjusted=color_transmission.align(mask,contour,reading.gradient,report)
+        adjusted=color_transmission.align(mask,contour,reading.gradient,report,fits=aperture.fits)
         if adjusted is not mask:
             fixed=_direct(raw,y,reading.ink,adjusted,alpha,floor,pal.toned)
             mask=adjusted
@@ -83,3 +83,28 @@ def decode(raw,y,pal,depth,contour,reading,mask,manual,floor,alpha,report):
         fixed,mask=color_chroma.align(raw,y,fixed,depth,mask,pal,report)
         audit.color_step('rgb_ink_edge',fixed)
     return fixed,mask
+
+
+def recover(raw,y,pal,depth,contour,reading,aperture,manual,period,report):
+    """Always decode the original samples. Only a validated model can write."""
+    for model in models(pal,reading):
+        if model=='response':
+            output=color_response.restore(raw,depth,contour,aperture.mask,report,
+                                          reading.measured,manual,fits=aperture.fits,
+                                          screen=bool(period))
+            if output is None:
+                continue
+            report['color_toned']=False
+        elif model=='ink_curve':
+            output=_single_ink(raw,y,pal,depth,aperture.mask,aperture.alpha,
+                               aperture.floor,reading.small,bool(period))
+        else:
+            output=_direct_rgb(raw,y,pal,depth,contour,reading,aperture,report)
+        report['color_model']=model
+        return output
+
+
+def decode(raw,y,pal,depth,contour,reading,mask,manual,floor,alpha,report):
+    """Compatibility adapter for callers supplying the original flat arguments."""
+    aperture=Aperture(alpha,floor,mask,tuple(report.get('color_fits',())))
+    return recover(raw,y,pal,depth,contour,reading,aperture,manual,report.get('period_px'),report)

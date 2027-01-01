@@ -67,8 +67,22 @@ def scan(im,existing,scanner,api):
             tuple((replace(r,book_color=True),note) for r,note in held if supported(r)))
 
 
+def _recover(raw,y,pal,q,sl,manual,report):
+    """Read only the source and inner contour. The outer polygon limits writes later."""
+    depth=inner_tone.geometry(q,sl)[0]
+    coords=tuple((x-sl[1].start,z-sl[0].start) for x,z in q)
+    contour=Contour(y.shape,np.s_[:,:],None,None,coords,depth)
+    reading=color_measure.meter(raw,y,pal,depth,contour,manual,report)
+    if reading is None:
+        return None
+    aperture=reading.prepare(y,depth,contour,coords,manual,report)
+    period=color_measure.grid_period(y,depth,aperture.floor)
+    report['period_px']=period
+    return color_decode.recover(raw,y,pal,depth,contour,reading,aperture,manual,period,report)
+
+
 def solve_page(src,pal,r):
-    """Resolve geometry, read the source once and arbitrate writes only at the end."""
+    """Return a candidate patch with write weights clipped to the outer contour."""
     q=shape(r)
     sl=poly.bounds(q,src.shape[:2][::-1],20)
     raw=src[sl].astype('f')
@@ -88,15 +102,7 @@ def solve_page(src,pal,r):
     if y.size>2400000:
         return unchanged('large')
 
-    depth=inner_tone.geometry(q,sl)[0]
-    coords=tuple((x-sl[1].start,z-sl[0].start) for x,z in q)
-    contour=Contour(y.shape,np.s_[:,:],None,None,coords,depth)
-    reading=color_measure.meter(raw,y,pal,depth,contour,r.override,report)
-    if reading is None:
-        return unchanged('reference')
-    alpha,floor,mask=reading.aperture(y,depth,contour,coords,r.override,report)
-    report['period_px']=color_measure.grid_period(y,depth,floor)
-    decoded=color_decode.decode(raw,y,pal,depth,contour,reading,mask,r.override,floor,alpha,report)
+    decoded=_recover(raw,y,pal,q,sl,r.override,report)
     if decoded is None:
         return unchanged('reference')
     fixed,write=decoded

@@ -158,7 +158,8 @@ def verify_raw(frame,active,grids,key='trials',*,fallback=None):
                  bar=frame.bar,segments=segments,fallback=fallback)
     if segments:
         flags,inside = segments[0]
-        frame.report['strip_phase_sections'] = list(flags)
+        frame.screen.sections = tuple(flags)
+        frame.report['strip_phase_sections'] = list(frame.screen.sections)
     return fit,depth,inside,outer
 
 
@@ -177,17 +178,35 @@ def refine(frame, before, pixels, active, opacity):
     audit.facts(verify_candidates=len(grids)+int(fallback is not None))
     import small_grid
     small = small_grid.eligible(frame)
-    if not grids and fallback is None and not small:
+    if not grids and fallback is None and not small_grid.can_search(frame):
         audit.reason('verify','no_ref')
         return pixels
     fit,depth,inside,outer = verify_raw(frame,active,grids,fallback=fallback)
     small_minimum = None
     margin = 1.5
+    retry_grids=[] if frame.v2 else None
     if fit is None and small:
-        matched = small_grid.verify(frame,depth,inside,outer,grids)
-        if matched is None:return pixels
-        fit,margin,small_minimum = matched
+        matched = small_grid.verify(frame,depth,inside,outer,grids,retry=retry_grids)
+        if matched is not None:
+            fit,margin,small_minimum = matched
+        elif not retry_grids:
+            return pixels
     if fit is None:
+        if frame.v2 and frame.grid is None and .12<opacity<.90:
+            if not small:
+                retry_grids=grids+([fallback] if fallback is not None else [])
+                if not retry_grids:
+                    # No peer and no local candidate. This proposal never
+                    # confirms a primary lattice.
+                    candidate,_,_=small_grid.candidate(frame,depth,())
+                    if candidate is None:
+                        return pixels
+                    retry_grids.append(candidate)
+            # Keep the original flat fallback for all edge and white decisions.
+            # A partial match does not authorize filtering the whole perimeter.
+            if retry_grids:
+                frame.local_retry=(depth,inside,outer,retry_grids)
+                return pixels
         audit.reason('verify','phase_mismatch')
         return pixels
     # The reference only selects offsets. Blend using the local signal,
@@ -220,7 +239,7 @@ def refine(frame, before, pixels, active, opacity):
         # and any white-tip diagnostics when no pixels needed adjustment.
         return pixels
     # A partial strip confirmation never authorizes the full perimeter.
-    if all(report.get('strip_phase_sections',())):
+    if all(frame.screen.sections):
         frame.verified_grid = fit
     period = round(float(fit.period),4)
     report.update(surface_used=frame.mode,period_fallback=False,screen_route='phase_match',

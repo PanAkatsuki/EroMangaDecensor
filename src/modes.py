@@ -7,6 +7,8 @@ METHODS={'local':tr('自适应 + 降噪'),'adaptive':tr('自适应'),'v13':'Dece
 def preview_label(kind,method='local',report=None):
     # Keep old call signatures for imported annotations. Display only current algorithms.
     if report and report.get('algorithm')=='simple':return tr('分块反算')
+    if report and report.get('phase_local_pixels'):
+        return tr('网点 · 局部同相位')
     if report and report.get('phase_signed_windows'):
         return tr('网点 · 双向同相位')
     if report and report.get('line_pixels'):

@@ -229,7 +229,7 @@ class Decision:
 
 
 def evaluate(src,fit,outer,precision,pairs,sample,usable,depth,fade,valid,maps,best,
-             report,*,continuous,lite,allow_regular,verified_outer,trace):
+             report,*,continuous,lite,allow_regular,verified_outer,trace,predict_lattice=False):
     measured=_measure(src,fit,outer,precision,continuous,lite=lite,verified_outer=verified_outer)
     if measured is None:
         return None
@@ -255,6 +255,10 @@ def evaluate(src,fit,outer,precision,pairs,sample,usable,depth,fade,valid,maps,b
     if not enough and not allow_regular:
         return None
     delta=sample(src,usable,pairs,coeff,sigma,noise,fit.period,lite=lite)
+    if predict_lattice and enough:
+        from restoration.lattice import predict
+        delta=predict(src,fit,depth,usable,fade,coeff,amp,sigma,noise,precision,
+                      strength,delta,report)
     late=None
     if allow_regular:
         reference=outer

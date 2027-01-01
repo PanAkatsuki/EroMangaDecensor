@@ -89,6 +89,8 @@ class Audit:
         self.pre_color=None
         self.chroma_ran=False
         self.phase_weights=None
+        self.deferred=None
+        self.flat_verdict=None
         self.mild_halo=None
         self.configure('uniform')
 
@@ -117,6 +119,15 @@ class Audit:
 
     def add_phase_weight(self,pos,weight,*,primary=False):
         self.phase_weights[0 if primary else 1][pos]=weight
+
+    def defer_phase(self,protected,conflict):
+        """Keep the solver's two rejection flags independent, even on the same pixel."""
+        if self.crop is None:return
+        source,target=self.crop
+        if not (protected[source].any() or conflict[source].any()):return
+        if self.deferred is None:self.deferred=np.zeros(self.shape,'uint8')
+        self.deferred[target]|=protected[source].astype('uint8')
+        self.deferred[target]|=conflict[source].astype('uint8')<<1
 
     def _finish_phase(self):
         """Project evaluated strengths onto owned pixels in the inspector crop."""
@@ -218,7 +229,14 @@ class Audit:
     def finish(self,result,weights):
         # Only count pixels actually won by this box. A later, stronger
         # overlap replaces the earlier edit even if their RGB is identical.
-        self.owned=(self.written>self.prior)&(self.written==weights[self.region])
+        assigned=self.written>self.prior
+        self.owned=assigned&(self.written==weights[self.region])
+        self.replaced=assigned&(weights[self.region]>self.written)
+        del assigned
+        if self.deferred is not None:self.deferred[~self.owned]=0
+        if self.flat_verdict is not None:self.flat_verdict[~self.owned]=0
+        self.facts['replaced']=int(self.replaced.sum())
+        self.facts['owned']=int(self.owned.sum())
         self.image=result[self.region].copy()
         self.layers={}
         owned=self.owned.ravel()
@@ -250,7 +268,33 @@ class Audit:
             self.history.append('chroma')
         self.rgb('final',self.original)
         self.steps.clear()
+        self._index_writes()
         self._summarize()
+
+    def _index_writes(self):
+        """Count later recorded edits, never equate them with a full reversal.
+
+        Work only with owned, rounded changes from individual steps. Group
+        previews and the final comparison would count the same writes twice.
+        """
+        self.later={}
+        seen=np.zeros(self.owned.size,bool)
+        multiple=seen.copy()
+        for name in reversed(self.history):
+            layer=self.layers.get(name)
+            if not layer or not layer.count:continue
+            ids=layer.indices
+            repeated=seen[ids]
+            self.later[name]=int(repeated.sum())
+            multiple[ids]|=repeated
+            seen[ids]=True
+        self.facts['revisited']=int(multiple.sum())
+        self.facts['touched']=int(seen.sum())
+        self.order={name:i for i,name in enumerate(self.history,1)}
+
+    def pixel_steps(self,point):
+        """Recorded changes in audit order, including changes with zero net RGB."""
+        return [name for name,_ in self.pixel(*point)] if point is not None else []
 
     def _summarize(self):
         """Accumulate signed changes, including interleaved steps, on owned pixels.

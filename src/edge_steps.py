@@ -244,7 +244,12 @@ def details(t,name,state,word):
         elif state=='still' and any(t.count(k) for k in ran):items.append(word('net_zero'))
         how+=' '+word('stage_effect')
     elif state=='off':
-        items.append(note(skipped(t,name)))
+        reason=skipped(t,name)
+        if reason=='geometry' and r['opacity_used']==0:
+            from diagnostic_words import note as diagnostic_note
+            items.append(diagnostic_note('zero'))
+        else:
+            items.append(note(reason))
     elif name in t.reasons:
         items.append(note(t.reasons[name]))
     elif state=='still':

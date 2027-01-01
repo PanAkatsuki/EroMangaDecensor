@@ -94,4 +94,3 @@ def run(start=1000,n=300):
             print(tag,*[round(float(np.nanmean(a)),4) if np.isfinite(a).any() else '—' for a in m.T])
     return rows
 if __name__=='__main__':run()
-

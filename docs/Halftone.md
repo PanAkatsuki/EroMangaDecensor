@@ -2,6 +2,8 @@
 
 [English](Halftone.md) · [简体中文](Halftone.zh-CN.md) · [日本語](Halftone.ja.md)
 
+Pin a pixel and choose **This pixel** to follow the steps that changed it. Click a step name for details. When segment and phase estimates both deviate more from the local reference, the edge can keep its previous value.
+
 Select **Halftone** for regular dot patterns. The editor checks local darkening along the inner contour automatically. For smooth fills choose **Flat**. See [Automatic edge measurement](Bordered.md).
 
 The inspector opens on **7 stages**. Click a stage to expand it and compare its net effect. Changes to the same pixel are added within a stage. Cancellations drop out and counts can overlap across stages. **Timeline** shows the actual write order. With **All** selected, skipped steps appear last.

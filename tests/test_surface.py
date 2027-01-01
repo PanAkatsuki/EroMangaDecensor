@@ -27,7 +27,7 @@ def checks():
         def run(im,r,**kw):
             img,info=repair.restore(im,[r],block_type=kind,**kw)
             return np.asarray(img.convert('L'),dtype=int),info[0]
-        with patch.object(repair,'screen_period',side_effect=AssertionError('unexpected scan')),patch.object(texture,'phase',side_effect=AssertionError('screen processing')):
+        with patch('restoration.sampling.screen_period',side_effect=AssertionError('unexpected scan')),patch.object(texture,'phase',side_effect=AssertionError('screen processing')):
             for shape in (r,bend(r,3)):
                 a,i=run(im,shape)
                 b,u=run(im,replace(shape,surface_override='flat'),surface='screen')
