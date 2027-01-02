@@ -2,9 +2,9 @@
 
 English · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
-**v3.0 · [Download for Windows x64](https://github.com/PanAkatsuki/EroMangaDecensor/releases/download/v3.0/EroMangaDecensor-v3.0-Windows-x64.zip) · [Release notes](https://github.com/PanAkatsuki/EroMangaDecensor/releases/tag/v3.0) · [GPL-3.0-only](LICENSE)**
+**v3.1 · [Download for Windows x64](https://github.com/PanAkatsuki/EroMangaDecensor/releases/download/v3.1/EroMangaDecensor-v3.1-Windows-x64.zip) · [Release notes](https://github.com/PanAkatsuki/EroMangaDecensor/releases/tag/v3.1) · [GPL-3.0-only](LICENSE)**
 
-v3.0 rebuilds **Flat** restoration. Edge corrections now start from the same image and share measurements of local tone, noise and pen strokes. The editor compares proposals for each pixel and keeps the initial reconstruction when the evidence is weak. Existing boxes and manual opacity settings still apply.
+The **Halftone** algorithm now checks narrow strips again when edge exclusion leaves too little room for ordinary filtering. Pixel inspector shows which interior pixels passed the recheck.
 
 > [!IMPORTANT]
 > EroMangaDecensor is designed for **semi-transparent black bars** commonly found in commercial manga. It works only where the underlying artwork is still visible. **It cannot restore artwork hidden by opaque black bars (common in doujinshi) or by mosaic pixelation.**
@@ -25,7 +25,7 @@ Open `EroMangaDecensor_Sample` to compare the screentone patterns and edges befo
 
 ## Try one page
 
-1. Extract `EroMangaDecensor-v3.0-Windows-x64.zip` and run `EroMangaDecensor-v3.0.exe`. Python and all six models are included. See [**Releases**](https://github.com/PanAkatsuki/EroMangaDecensor/releases) for published builds.
+1. Extract `EroMangaDecensor-v3.1-Windows-x64.zip` and run `EroMangaDecensor-v3.1.exe`. Python and all six models are included. See [**Releases**](https://github.com/PanAkatsuki/EroMangaDecensor/releases) for published builds.
 2. Press **Ctrl+O** to open an image. Choose the settings below. On a new installation the interface starts in English. The language menu offers English, Simplified Chinese and Japanese.
 3. Press **A** to detect regions. Double-click a missed bar or press **N** to draw one. Fit the inner outline to the bar and use the outer outline to limit the repair area.
 4. Hold **Space** to see the original. Check thin strokes, highlights and the edges of the bar at full size. Press **Ctrl+Shift+S** to export. **F1** shows shortcuts and license notices.
@@ -86,7 +86,7 @@ Select a box and open **Pixel inspector**. Expand a stage to see its conditions,
 
 Use material you have permission to process. Compression, overlapping lines and inaccurate outlines can leave artifacts. Color and flat-shaded pages may need more manual review.
 
-Processing runs locally. Windows stores preferences in `%LOCALAPPDATA%\EroMangaDecensor`. By default, v2.0 and v3.0 share `library-v2.sqlite3` in that folder. Close the book in one version before editing it in the other. If the library is missing, the editor looks for the v1 `library.sqlite3` and copies its data into the new library. Subsequent changes do not sync with v1. Batch records can contain local paths. Keep them private.
+Processing runs locally. Windows stores preferences in `%LOCALAPPDATA%\EroMangaDecensor`. By default, v2.0, v3.0 and v3.1 share `library-v2.sqlite3` in that folder. Close the book in one version before editing it in the other. If the library is missing, the editor looks for the v1 `library.sqlite3` and copies its data into the new library. Subsequent changes do not sync with v1. Batch records can contain local paths. Keep them private.
 
 ## Run from source
 

@@ -166,6 +166,9 @@ def _screen(frame, block):
         block.pixels=audit.apply('side_response',side_response.finish,
                                  block.pixels,block.coverage,measured,write,frame.report)
     if frame.v2 and frame.mode == surfaces.GRID:
+        if frame.screen.short_core:
+            import strip_recheck
+            block.pixels = strip_recheck.finish(frame,block,pixels,active)
         frame.report['grid_source'] = frame.screen.source(frame)
     return block
 

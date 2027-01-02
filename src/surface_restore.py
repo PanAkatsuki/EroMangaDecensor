@@ -128,6 +128,7 @@ def _phase_pass(frame,fixed,active,used,phase_fits,*,checked=None):
     fixed=phase_screen.refine(fixed,active,phase_fits,bar,keep,used,
         phase_limit,report,continuous=continuous,lite=lite,trace=trace,raw_reference=frame.raw,
         verified_strip=verified_strip,verified_outer=verified_outer,
+        screen_state=frame.screen if frame.v2 and frame.primary_screen and len(phase_fits)==1 else None,
         gap_updates=frame.gap_updates if ordinary else None,
         predict_lattice=frame.v2 and ordinary,
         interior_updates=frame.interior_updates if requested==surfaces.GRID and uniform and not modified else None)

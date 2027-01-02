@@ -39,6 +39,7 @@ class ScreenState:
     sections: tuple = ()
     local_applied: bool = False
     fits: tuple = ()
+    short_core: bool = False
 
     @property
     def whole(self):

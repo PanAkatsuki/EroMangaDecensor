@@ -68,7 +68,7 @@ def _coverage(active, depth, valid, limit, report):
     return usable.astype('f'), blend
 
 
-def _average(src, usable, pairs, coeff, sigma, noise, period, *, lite=False):
+def _average(src, usable, pairs, coeff, sigma, noise, period, *, lite=False, strip=False):
     """逐方向比较笔画所在的小块。只校正剩余的相位差，不对高频点阵做双线性插值。"""
     a,b,c,d = coeff
     size = 2*max(1,round(period*.4))+1
@@ -91,22 +91,33 @@ def _average(src, usable, pairs, coeff, sigma, noise, period, *, lite=False):
         for sign in (-1,1):
             shift = (sign*dx,sign*dy)
             diff = _shift(src,*shift) - src - (even+sign*odd)
-            mean = cv2.blur(diff,(size,size))
-            mse = cv2.blur(diff*diff,(size,size))
+            # In a two-period strip, a crossing stroke can occupy part of
+            # every comparison patch. Bound its leverage on the patch score,
+            # but still reject an actual stroke at the central sample.
+            patch = np.clip(diff, -36., 36.) if strip else diff
+            mean = cv2.blur(patch,(size,size))
+            mse = cv2.blur(patch*patch,(size,size))
             weight = trust * _shift(usable,*shift)
             weight /= 1. + (mse/(475.*scale**1.6))**2
             weight /= 1. + (mean/(14.*scale**.65))**4
             weight /= 1. + (diff/(39.*scale**.65))**4
+            if strip:
+                weight *= unit((48.-np.abs(diff))/22.)
             delta += weight*diff
             total += weight
     return unit((total-.45)/1.45)*delta/(total+self_weight)
 
 
-def refine(base, mask, fits, bar, keep, alpha, limit, report, *, continuous=False, lite=False, interior_updates=None, verified_strip=False, verified_outer=None, trace=None, raw_reference=None, gap_updates=None, small_minimum=None, predict_lattice=False):
+def refine(base, mask, fits, bar, keep, alpha, limit, report, *, continuous=False, lite=False,
+           interior_updates=None, verified_strip=False, verified_outer=None, trace=None,
+           raw_reference=None, gap_updates=None, small_minimum=None, predict_lattice=False,
+           screen_state=None, strip_recheck=False):
     report.update(phase_pixels=0, phase_grids=[])
     if continuous:
         report.update(phase_rim_pixels=0, phase_paper_pixels=0)
     def skip(reason):
+        if screen_state is not None and not verified_strip and reason in ('geometry','core_short'):
+            screen_state.short_core = True
         if trace is not None:
             for step in ('phase','phase_strength','adaptive'):
                 trace.reasons[step]=reason
@@ -169,12 +180,16 @@ def refine(base, mask, fits, bar, keep, alpha, limit, report, *, continuous=Fals
     best = np.zeros_like(src)
     adjustment = np.zeros_like(src)
     if trace is not None:trace.facts['phase_offsets']=0
+    sample = _average
+    if strip_recheck:
+        from functools import partial
+        sample = partial(_average, strip=True)
     for fit in fits:
         pairs = offsets(fit,lite=lite)
         if not pairs:
             continue
         if trace is not None:trace.facts['phase_offsets']+=len(pairs)
-        plan=phase_strength.evaluate(src,fit,outer,precision,pairs,_average,usable,depth,
+        plan=phase_strength.evaluate(src,fit,outer,precision,pairs,sample,usable,depth,
             fade,valid,maps if continuous else None,best,report,continuous=continuous,lite=lite,
             allow_regular=not sections and continuous and lite and len(fits)==1 and interior_updates is not None,
             verified_outer=verified_outer,trace=trace,predict_lattice=predict_lattice)

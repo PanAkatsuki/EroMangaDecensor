@@ -1,4 +1,4 @@
-EroMangaDecensor v3.0  |  Windows x64 构建与测试
+EroMangaDecensor v3.1  |  Windows x64 构建与测试
 
 在带 Tk 的 64 位 Python 3.12 环境中，打开源码根目录的 PowerShell。以下命令使用独立虚拟环境。
 
@@ -8,7 +8,7 @@ $py = ".\.venv\Scripts\python.exe"
 & $py src/EroMangaDecensor.py --version
 & $py run_checks.py
 & $py build_windows.py
-& $py run_checks.py --exe .\dist\EroMangaDecensor-v3.0.exe
+& $py run_checks.py --exe .\dist\EroMangaDecensor-v3.1.exe
 
 仅运行源码时，安装 requirements.txt 后双击 Start.cmd 即可。构建依赖已经包含运行依赖。构建脚本会将 src 下的六份模型权重打包到 EXE 中，包括自动选框使用的 context.npz。运行时无需另行下载模型。
 

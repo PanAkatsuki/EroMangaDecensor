@@ -422,6 +422,20 @@ def _gap_stats(items,f,r):
                           f"{r.get('phase_gap_pixels',0):,}"))
 
 
+def _strip_recheck(r):
+    mode=r.get('strip_recheck')
+    if mode in ('core','guided'):
+        return note('strip_'+mode,f"{r.get('strip_recheck_pixels',0):,}")
+
+
+def _strip_trials(items,f,r):
+    trials=f.get('strip_trials',())
+    local=f.get('strip_trials_local',())
+    if (trials or local) and r.get('strip_recheck')=='guided':
+        items.append(note('strip_standard'))
+    _trial_details(items,trials,local)
+
+
 def _micro_stats(items,f,r):
     if 'micro_samples' not in f:return
     items.append(word('micro_samples',*f['micro_samples']))
@@ -505,6 +519,8 @@ def stage_details(t,name):
     if name in ('analysis_grid','texture','rim'):
         _grid_source(items,r)
     if name=='texture':
+        recheck=_strip_recheck(r)
+        if recheck:items.append(recheck)
         _deferred_stats(items,r)
         _prediction_stats(items,r)
     if name in ('texture','rim') and r.get('line_pixels'):
@@ -524,7 +540,7 @@ def stage_details(t,name):
         _small_stats(items,f,r)
     if name=='texture' and 'phase_weighted' in f:
         _gap_stats(items,f,r)
-        _trial_details(items,f.get('strip_trials',()),f.get('strip_trials_local',()))
+        _strip_trials(items,f,r)
         items.append(word('weighted',f"{f['phase_weighted']:,}"))
         if f.get('phase_verified'):items.append(word('phase_verified'))
         if 'sparse_phase_pairs' in r:items.append(word('phase_sparse')+' · '+word('phase_pairs',*r['sparse_phase_pairs']))
@@ -659,9 +675,13 @@ def _details(t,name):
                                 (state=='off' and not f.get('has_grid') and not f.get('edge_period'))):
         condition='网点复核后回退平涂，不透明度在 12% 和 86% 之间，轮廓两侧底色稳定且接近。'
         method='逐段核对轮廓两侧相反的明暗偏差。只校正连续出现的亮暗带，避开墨线和已修正像素。'
+    recheck=_strip_recheck(r) if name in ('phase_strength','phase_commit','adaptive') else None
     decision=t.reasons.get(name)
     if state=='off':
         decision=decision or _skipped(t,name)
+    elif recheck:
+        # A deferred strip refinement can succeed even if the initial pass was skipped.
+        decision=None
     elif name=='verify' and (r.get('phase_local_pixels') or f.get('phase_local_checked')):
         if decision=='phase_mismatch':decision=None
     elif name=='balance_rim' and state=='still':
@@ -691,6 +711,7 @@ def _details(t,name):
         items.append(word('paper_need',f['white_near'],10))
     if name=='noisy' and 'noisy_pairs' in f:
         items.append(word('paper_need',f['noisy_pairs'],8))
+    if recheck:items.append(recheck)
     if name in ('adaptive','phase_commit'):_deferred_stats(items,r)
     if name in ('adaptive','phase','phase_strength'):_prediction_stats(items,r)
     if name in ('local','verify','adaptive','phase_strength','phase','phase_commit','final'):
@@ -711,7 +732,7 @@ def _details(t,name):
         count,total,period=f['weak_local']
         items.append(word('weak_period',count,total,f'{period:.3f}'))
     if name=='local':
-        _trial_details(items,f.get('strip_trials',()),f.get('strip_trials_local',()))
+        _strip_trials(items,f,r)
     if name in ('meter','small','narrow_meter','peer_meter'):
         items.append(word('sample_count',f['samples']))
         if name=='narrow_meter':
@@ -731,9 +752,12 @@ def _details(t,name):
         items.append(word('period',f"{f['grid_period']:.3f}") if f['has_grid'] else word('no_grid'))
     elif name=='inverse':
         items.append(word('manual' if f['manual'] else 'auto_mode'))
+    elif name=='phase' and r.get('strip_recheck') in ('core','guided'):
+        # Only the later pass supplied the measurements and weights.
+        if 'fits' in f:items.append(word('fits',f['fits']))
     elif name in ('phase_strength','phase','phase_commit','adaptive') and t.phase_weights is not None:
         if name!='phase':_gap_stats(items,f,r)
-        _trial_details(items,f.get('strip_trials',()),f.get('strip_trials_local',()))
+        _strip_trials(items,f,r)
         items.append(word('weighted',f"{f['phase_weighted']:,}"))
         if name=='phase_strength':items.append(word('phase_result',f"{t.count('adaptive'):,}"))
         if 'phase_inner' in f:items.append(word('coverage_stats',f['phase_inner'],f['phase_outer']))
@@ -749,12 +773,12 @@ def _details(t,name):
             items.append(word('phase_axes',' · '.join(f'{a:.2f}/{b:.2f}' for a,b in f['phase_axes'])))
         if f.get('phase_verified'):items.append(word('phase_verified'))
         elif 'phase_limit' in f:
-            key='regular_limit' if f.get('gap_candidates') else 'phase_base'
+            key='regular_limit' if recheck or f.get('gap_candidates') else 'phase_base'
             items.append(word(key,word('limit_'+f['phase_limit'])))
-        elif 'phase_agreement' not in f:items.append(word('limit_skip'))
+        elif not recheck and 'phase_agreement' not in f:items.append(word('limit_skip'))
         for trial in f.get('interior_trials',()):
             if 'phase' in trial:items.append(f"Δφ {trial['phase']:.1f}°/32°")
-            if not trial.get('accepted'):items.append(word('phase_mismatch'))
+            if not recheck and not trial.get('accepted'):items.append(word('phase_mismatch'))
     elif name=='verify':
         _direction_stats(items,t,detail=True)
         items.append(word('refs',f.get('references',0)))

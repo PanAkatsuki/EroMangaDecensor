@@ -2,9 +2,9 @@
 
 [English](README.md) · 简体中文 · [日本語](README.ja.md)
 
-**v3.0 · [下载 Windows x64 版](https://github.com/PanAkatsuki/EroMangaDecensor/releases/download/v3.0/EroMangaDecensor-v3.0-Windows-x64.zip) · [更新说明](https://github.com/PanAkatsuki/EroMangaDecensor/releases/tag/v3.0) · [GPL-3.0-only](LICENSE)**
+**v3.1 · [下载 Windows x64 版](https://github.com/PanAkatsuki/EroMangaDecensor/releases/download/v3.1/EroMangaDecensor-v3.1-Windows-x64.zip) · [更新说明](https://github.com/PanAkatsuki/EroMangaDecensor/releases/tag/v3.1) · [GPL-3.0-only](LICENSE)**
 
-v3.0 重构了**平涂**算法。各项边缘修正从同一张反算底图出发，共用局部底色、噪声和笔画的分析结果。程序逐像素比较候选方案，证据不足时保留反算值。原有选框和手动不透明度可以继续使用。
+**网点**模式下，细长框因边缘留白而缺少内部采样空间时，程序会独立复核框内网点。可在「像素诊断 → 网点纹理恢复 → 自适应同相位滤波」中查看实际改动。
 
 > [!IMPORTANT]
 > 本项目仅适用于商业漫画中常见的**半透明黑色色块**。如果透过色块还能看到原画的线条或网点，程序就可以尝试修复。**本项目无法修复同人志中常见的不透明黑色色块，也无法去除马赛克。**
@@ -25,7 +25,7 @@ v3.0 重构了**平涂**算法。各项边缘修正从同一张反算底图出�
 
 ## 先试一页
 
-1. 解压 `EroMangaDecensor-v3.0-Windows-x64.zip`，运行 `EroMangaDecensor-v3.0.exe`。程序已内置 Python 和六份模型权重。已发布版本可在 [**Releases**](https://github.com/PanAkatsuki/EroMangaDecensor/releases) 查看。
+1. 解压 `EroMangaDecensor-v3.1-Windows-x64.zip`，运行 `EroMangaDecensor-v3.1.exe`。程序已内置 Python 和六份模型权重。已发布版本可在 [**Releases**](https://github.com/PanAkatsuki/EroMangaDecensor/releases) 查看。
 2. 全新安装默认使用英文。点击顶部语言菜单选择「简体中文」，按提示重启。按 **Ctrl+O** 打开图片。
 3. 参考下表选择模式，按 **A** 自动选框。漏检时可以双击色块，或按 **N** 手动画框。内框贴合色块，外框限定允许修复的范围。
 4. 按住 **空格** 查看原图。检查线稿、白底和色块边缘。按 **Ctrl+Shift+S** 导出单页，按 **F1** 查看快捷键和许可声明。
@@ -86,7 +86,7 @@ v3.0 重构了**平涂**算法。各项边缘修正从同一张反算底图出�
 
 请仅处理有权使用的图片。压缩噪声、交叉线稿和选框偏差都可能留下痕迹。彩色和平涂页面建议逐页检查。
 
-偏好设置保存在 `%LOCALAPPDATA%\EroMangaDecensor`。v2.0 和 v3.0 默认共用该目录下的 `library-v2.sqlite3`，请避免同时编辑同一本漫画。只有在这个库不存在时，程序才会查找 v1 的 `library.sqlite3` 并复制标注。复制后与 v1 的修改互不影响。批次文件可能包含本机路径，请勿直接公开。
+偏好设置保存在 `%LOCALAPPDATA%\EroMangaDecensor`。v2.0、v3.0 和 v3.1 默认共用该目录下的 `library-v2.sqlite3`，请避免同时编辑同一本漫画。只有在这个库不存在时，程序才会查找 v1 的 `library.sqlite3` 并复制标注。复制后与 v1 的修改互不影响。批次文件可能包含本机路径，请勿直接公开。
 
 ## 源码与许可
 

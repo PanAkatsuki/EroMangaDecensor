@@ -2,6 +2,12 @@
 
 [简体中文](CHANGELOG.zh-CN.md) · [User guide](README.md)
 
+## v3.1 — Narrow halftone strips
+
+- When the normal phase filter cannot sample a complete inner row, the editor rechecks the measured period inside the strip. Pixels already corrected along the edge or on paper are excluded.
+- A clear exterior pattern can guide a wider measurement inside the strip. The phase must agree in both directions and at both ends. This check does not expand the edited area.
+- Open **Pixel inspector** and expand **Halftone texture** to see the recheck method and delayed changes. Flat and Color are unchanged.
+
 ## v3.0 — Flat restoration, pixel history and multi-box editing
 
 - **Flat** follows narrow, rotated and irregular outlines to find bright fringes and dark seams. It compares proposed corrections for each pixel against local shading, noise and pen strokes. If the evidence is weak, it keeps the initial estimate.

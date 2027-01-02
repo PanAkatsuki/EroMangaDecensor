@@ -61,10 +61,10 @@ def _both_halves(hp,core,waves,reference,minimum):
     return True
 
 
-def _agrees(hp,depth,inside,outside,grid,trial_key='trials',sides=None,*,local_retry=False,small_budget=None):
+def _agrees(hp,depth,inside,outside,grid,trial_key='trials',sides=None,*,local_retry=False,small_budget=None,strip_budget=None):
     p = grid.period
     rim = _rim(outside,depth,p)
-    budget = small_budget or (thin_strip.phase_budget(sides,p) if sides is not None else None)
+    budget = strip_budget or small_budget or (thin_strip.phase_budget(sides,p) if sides is not None else None)
     margin,center_cut,n,m = budget or (max(2.5,p),max(3.5,1.3*p),96,96)
     core = inside & (depth>margin)
     deep = inside & (depth>center_cut)
@@ -113,10 +113,10 @@ def _agrees(hp,depth,inside,outside,grid,trial_key='trials',sides=None,*,local_r
     return accepted
 
 
-def detect(raw,depth,inside,outside,grids,*,trial_key='trials',sides=None,bar=None,segments=None,fallback=None):
+def detail(raw,depth,inside,*,isolate):
     src = np.ascontiguousarray(raw,dtype='f')
     hp = np.clip(src-cv2.GaussianBlur(src,(0,0),1.25),-8.,8.)
-    if sides is not None and thin_strip.compact(sides):
+    if isolate:
         # At this scale the mask boundary is within the Gaussian kernel.
         # Estimate the local mean from inside only, so an outer pattern
         # cannot create a matching phase in a blank interior.
@@ -124,6 +124,11 @@ def detect(raw,depth,inside,outside,grids,*,trial_key='trials',sides=None,bar=No
         mass = cv2.GaussianBlur(weights,(0,0),1.25)
         mean = cv2.GaussianBlur(src*weights,(0,0),1.25)/np.maximum(mass,1.e-6)
         hp[inside] = np.clip((src-mean)[inside],-8.,8.)
+    return src,hp
+
+
+def detect(raw,depth,inside,outside,grids,*,trial_key='trials',sides=None,bar=None,segments=None,fallback=None):
+    src,hp = detail(raw,depth,inside,isolate=sides is not None and thin_strip.compact(sides))
     accepted = [g for g in grids if _agrees(hp,depth,inside,outside,g,trial_key,sides)]
     # Never displace a confirmed page frequency or resolve an ambiguous
     # page by picking a local winner. A local retry has to pass both halves.

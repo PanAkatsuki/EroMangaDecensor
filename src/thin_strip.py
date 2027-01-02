@@ -16,8 +16,14 @@ def compact(sides):
 
 def phase_budget(sides,period):
     """Decouple the usable sample area from the nominal width of the box."""
+    if compact(sides):
+        return interior_budget(sides,period)
+
+
+def interior_budget(sides,period):
+    """Sampling budget when the full-size phase filter has no complete inner row."""
     short,long = sorted(sides)
-    if not compact(sides) or long<5.*period or short<1.85*period:
+    if long<max(1.6*short,5.*period) or short<1.85*period:
         return
     margin = max(1.5,.55*period)
     deep = max(margin+.55,.77*period)

@@ -2,9 +2,9 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · 日本語
 
-**v3.0 · [Windows x64 版をダウンロード](https://github.com/PanAkatsuki/EroMangaDecensor/releases/download/v3.0/EroMangaDecensor-v3.0-Windows-x64.zip) · [リリースノート](https://github.com/PanAkatsuki/EroMangaDecensor/releases/tag/v3.0) · [GPL-3.0-only](LICENSE)**
+**v3.1 · [Windows x64 版をダウンロード](https://github.com/PanAkatsuki/EroMangaDecensor/releases/download/v3.1/EroMangaDecensor-v3.1-Windows-x64.zip) · [リリースノート](https://github.com/PanAkatsuki/EroMangaDecensor/releases/tag/v3.1) · [GPL-3.0-only](LICENSE)**
 
-v3.0 では「**ベタ**」の復元処理を刷新しました。各補正方法は同じ逆算画像をもとに、周囲の地色、ノイズ、線画の分析結果を共有して境界の補正案を出します。画素ごとに候補を比較し、根拠が十分でなければ逆算値を維持します。既存の枠と手動で指定した不透明度はそのまま使えます。
+「**網点**」で通常のサンプリングに必要な幅が足りない場合は、細長い枠の内部を再検証します。「画素の診断」で追加補正された画素を確認できます。
 
 > [!IMPORTANT]
 > EroMangaDecensor は、商業漫画でよく使われる**半透明の黒い帯**を対象としています。帯の下に元の絵が透けて見える場合に限り、補正できます。**同人誌でよく使われる不透明な黒塗りやモザイクには対応していません。**
@@ -25,7 +25,7 @@ v3.0 では「**ベタ**」の復元処理を刷新しました。各補正方�
 
 ## まずは1ページで試す
 
-1. `EroMangaDecensor-v3.0-Windows-x64.zip` を展開し、`EroMangaDecensor-v3.0.exe` を起動します。Python と6つのモデルを同梱しています。公開済みのバージョンは [**Releases**](https://github.com/PanAkatsuki/EroMangaDecensor/releases) で確認できます。
+1. `EroMangaDecensor-v3.1-Windows-x64.zip` を展開し、`EroMangaDecensor-v3.1.exe` を起動します。Python と6つのモデルを同梱しています。公開済みのバージョンは [**Releases**](https://github.com/PanAkatsuki/EroMangaDecensor/releases) で確認できます。
 2. 初期表示は英語です。上部の言語メニューから日本語を選び、案内に従って再起動します。**Ctrl+O** で画像を開きます。
 3. 下の表を参考に設定を選び、**A** で自動検出します。見落とした帯はダブルクリックするか、**N** で枠を描いてください。内枠を帯に合わせ、外枠で処理範囲を制限します。
 4. **スペースキー** を押している間は原画を表示します。線画や白地、帯の境界を確認し、**Ctrl+Shift+S** で書き出します。**F1** でショートカットとライセンスを確認できます。
@@ -86,7 +86,7 @@ v3.0 では「**ベタ**」の復元処理を刷新しました。各補正方�
 
 利用権限のある画像をお使いください。圧縮ノイズや線の重なり、枠のずれによって跡が残ることがあります。カラーやベタ塗りのページは特に仕上がりを確認してください。
 
-設定は `%LOCALAPPDATA%\EroMangaDecensor` に保存されます。既定では v2.0 と v3.0 が同じフォルダーの `library-v2.sqlite3` を共有します。両バージョンで同じ本を同時に編集しないでください。このファイルがない場合に限り、v1 の `library.sqlite3` を探して注釈をコピーします。その後の変更は v1 とは同期されません。処理記録にはローカルパスが含まれる場合があるため、公開しないでください。
+設定は `%LOCALAPPDATA%\EroMangaDecensor` に保存されます。既定では v2.0、v3.0、v3.1 が同じフォルダーの `library-v2.sqlite3` を共有します。複数のバージョンで同じ本を同時に編集しないでください。このファイルがない場合に限り、v1 の `library.sqlite3` を探して注釈をコピーします。その後の変更は v1 とは同期されません。処理記録にはローカルパスが含まれる場合があるため、公開しないでください。
 
 ## ソースから起動する
 

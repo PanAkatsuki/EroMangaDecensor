@@ -1,6 +1,6 @@
-# Restoration in v3.0
+# Restoration in v3.1
 
-The editor, inspector and exporter enter through `repair.restore`. Callers supply an explicit algorithm for current jobs. The legacy Python entry point and old annotation keys remain available. New exports identify the pixel workflow as `eromangadecensor-v3.0`.
+The editor, inspector and exporter enter through `repair.restore`. Callers supply an explicit algorithm for current jobs. The legacy Python entry point and old annotation keys remain available. New exports identify the pixel workflow as `eromangadecensor-v3.1`. Resuming a v3.0 batch preserves completed pages and uses the current workflow for pending pages.
 
 ## From a page to a box
 
